@@ -5,6 +5,6 @@ __pycache__/
 node_modules/
 frontend/dist/
 frontend/.vite/
+frontend/*.tsbuildinfo
 *.sqlite3
 *.db
-
