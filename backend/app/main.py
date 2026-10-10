@@ -21,6 +21,8 @@ LOCALIZATION_WARNING = "中文資料暫時無法產生"
 class TagGateway(Protocol):
     def search_tags(self, query: str) -> list[dict[str, Any]]: ...
 
+    def verify_tags(self, names: list[str]) -> list[dict[str, Any]]: ...
+
     def related_tags(self, tag: str, order: str) -> list[dict[str, Any]]: ...
 
 
@@ -339,6 +341,26 @@ def create_app(
             return None
         return _accepted_localizations(tags, localized if isinstance(localized, list) else [])
 
+    def verify_inferred(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Keep only AI-inferred candidates that exist on Danbooru, with its canonical data."""
+        normalized: list[tuple[str, dict[str, Any]]] = []
+        for candidate in candidates:
+            name = candidate.get("name")
+            if isinstance(name, str) and name.strip():
+                normalized.append((name.strip().lower().replace(" ", "_"), candidate))
+        existing = {
+            tag["name"]: tag for tag in danbooru_gateway.verify_tags([name for name, _ in normalized])
+        }
+        verified: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for name, candidate in normalized:
+            tag = existing.get(name)
+            if tag is None or name in seen:
+                continue
+            seen.add(name)
+            verified.append({**candidate, "name": name, "category": tag["category"], "post_count": tag["post_count"]})
+        return verified
+
     @app.post("/api/search", response_model=SearchResponse)
     def search(request: SearchRequest) -> SearchResponse:
         query = request.query.strip()
@@ -356,6 +378,7 @@ def create_app(
                     status_code=502,
                     detail="無法連線至目前選擇的 AI 服務。請查看本機錯誤報告。",
                 ) from error
+            candidates = verify_inferred(candidates)
         enriched, pending = attach_cached_chinese(candidates)
         return SearchResponse(candidates=enriched, localization_pending=pending)
 
@@ -369,7 +392,7 @@ def create_app(
                 status_code=502,
                 detail="無法連線至目前選擇的 AI 服務。請查看本機錯誤報告。",
             ) from error
-        enriched, pending = attach_cached_chinese(candidates)
+        enriched, pending = attach_cached_chinese(verify_inferred(candidates))
         return SearchResponse(candidates=enriched, localization_pending=pending)
 
     @app.post("/api/related-tags", response_model=SearchResponse)

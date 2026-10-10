@@ -9,6 +9,9 @@ class RelatedGateway:
     def search_tags(self, query: str):
         return []
 
+    def verify_tags(self, names: list[str]):
+        return [{"name": name, "category": "general", "post_count": 10} for name in names]
+
     def related_tags(self, tag: str, order: str):
         assert tag == "pupils"
         assert order == "cosine"

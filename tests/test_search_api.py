@@ -13,6 +13,9 @@ class PupilsGateway:
             {"name": "dilated_pupils", "category": "general", "post_count": 1_000, "source": "danbooru_direct"},
         ]
 
+    def verify_tags(self, names: list[str]):
+        return [{"name": name, "category": "general", "post_count": 10} for name in names]
+
     def related_tags(self, tag: str, order: str):
         return []
 
@@ -20,6 +23,9 @@ class PupilsGateway:
 class EmptyGateway:
     def search_tags(self, query: str):
         return []
+
+    def verify_tags(self, names: list[str]):
+        return [{"name": name, "category": "general", "post_count": 10} for name in names]
 
     def related_tags(self, tag: str, order: str):
         return []
@@ -97,11 +103,58 @@ def test_existing_chinese_from_ai_inference_is_not_requested_again():
             "name": "school_uniform",
             "source": "ai_inference",
             "chinese_name": "學生制服",
+            "category": "general",
+            "post_count": 10,
             "localization_source": "ai_inference",
         }
     ]
     assert response.json()["localization_pending"] == []
     assert ai.localization_calls == []
+
+
+class SelectiveGateway(EmptyGateway):
+    def verify_tags(self, names: list[str]):
+        return [{"name": name, "category": "general", "post_count": 7} for name in names if name != "made_up_tag"]
+
+
+class InventingAiProvider(RecordingAiProvider):
+    def infer_candidates(self, query: str):
+        return [
+            {"name": "School Uniform", "source": "ai_inference", "chinese_name": "學生制服"},
+            {"name": "made_up_tag", "source": "ai_inference", "chinese_name": "憑空捏造"},
+            {"name": "school_uniform", "source": "ai_inference", "chinese_name": "重複"},
+        ]
+
+
+def test_ai_inferred_candidates_are_limited_to_existing_danbooru_tags():
+    client = TestClient(create_app(danbooru_gateway=SelectiveGateway(), ai_provider=InventingAiProvider()))
+
+    response = client.post("/api/search", json={"query": "制服"})
+
+    assert response.status_code == 200
+    assert response.json()["candidates"] == [
+        {
+            "name": "school_uniform",
+            "source": "ai_inference",
+            "chinese_name": "學生制服",
+            "category": "general",
+            "post_count": 7,
+            "localization_source": "ai_inference",
+        }
+    ]
+
+
+def test_ai_inferred_candidates_are_dropped_when_danbooru_cannot_verify_them():
+    class UnreachableGateway(EmptyGateway):
+        def verify_tags(self, names: list[str]):
+            return []
+
+    client = TestClient(create_app(danbooru_gateway=UnreachableGateway(), ai_provider=InventingAiProvider()))
+
+    response = client.post("/api/search", json={"query": "制服"})
+
+    assert response.status_code == 200
+    assert response.json()["candidates"] == []
 
 
 def test_danbooru_gateway_uses_injected_client_for_autocomplete():
@@ -123,6 +176,35 @@ def test_danbooru_gateway_returns_no_candidates_on_http_error():
     client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(500)))
 
     assert DanbooruGateway(client=client).search_tags("blue eyes") == []
+
+
+def test_danbooru_gateway_verifies_names_in_one_request_and_skips_unusable_tags():
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json=[
+                {"name": "long_hair", "category": 0, "post_count": 900, "is_deprecated": False},
+                {"name": "old_tag", "category": 0, "post_count": 5, "is_deprecated": True},
+                {"name": "empty_tag", "category": 0, "post_count": 0, "is_deprecated": False},
+            ],
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+
+    result = DanbooruGateway(client=client).verify_tags(["long_hair", "old_tag", "empty_tag", "long_hair"])
+
+    assert result == [{"name": "long_hair", "category": 0, "post_count": 900}]
+    assert len(requests) == 1
+    assert requests[0].url.params["search[name_comma]"] == "long_hair,old_tag,empty_tag"
+
+
+def test_danbooru_gateway_verification_returns_nothing_on_http_error():
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(503)))
+
+    assert DanbooruGateway(client=client).verify_tags(["long_hair"]) == []
 
 
 def test_danbooru_gateway_default_client_identifies_the_app():

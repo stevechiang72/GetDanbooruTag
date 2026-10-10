@@ -221,6 +221,31 @@ class DanbooruGateway:
             )
         return candidates
 
+    def verify_tags(self, names: list[str]) -> list[dict[str, Any]]:
+        """Return the names that exist on Danbooru as active tags with posts."""
+        unique = list(dict.fromkeys(name for name in names if name))
+        if not unique:
+            return []
+        try:
+            response = self._client.get(
+                f"{self.base_url}/tags.json",
+                params={"search[name_comma]": ",".join(unique), "limit": len(unique)},
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except (httpx.HTTPError, ValueError):
+            return []
+        verified: list[dict[str, Any]] = []
+        for item in payload if isinstance(payload, list) else []:
+            if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+                continue
+            if item.get("is_deprecated") is True or not item.get("post_count"):
+                continue
+            verified.append(
+                {"name": item["name"], "category": item.get("category"), "post_count": item["post_count"]}
+            )
+        return verified
+
     def related_tags(self, tag_name: str, order: str = "cosine") -> list[dict[str, Any]]:
         try:
             response = self._client.get(

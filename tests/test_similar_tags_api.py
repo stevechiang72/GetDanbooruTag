@@ -7,6 +7,9 @@ class EmptyGateway:
     def search_tags(self, query: str):
         return []
 
+    def verify_tags(self, names: list[str]):
+        return [{"name": name, "category": "general", "post_count": 10} for name in names]
+
     def related_tags(self, tag: str, order: str):
         return []
 
@@ -54,6 +57,8 @@ def test_similar_tags_are_generated_only_by_explicit_request():
             "chinese_name": "長髮",
             "description": "較長的頭髮",
             "source": "ai_inference",
+            "category": "general",
+            "post_count": 10,
             "localization_source": "ai_inference",
         }
     ]
