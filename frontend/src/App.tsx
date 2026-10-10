@@ -74,6 +74,23 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+function readPromptOption(key: string, fallback: boolean): boolean {
+  try {
+    const stored = localStorage.getItem(key);
+    return stored === null ? fallback : stored === "true";
+  } catch {
+    return fallback;
+  }
+}
+
+function writePromptOption(key: string, value: boolean) {
+  try {
+    localStorage.setItem(key, String(value));
+  } catch {
+    // 無法保存偏好時仍可使用目前的選擇。
+  }
+}
+
 export function App() {
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<Candidate[]>([]);
@@ -84,6 +101,8 @@ export function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [message, setMessage] = useState("輸入中文或英文概念，開始找 Tag。");
   const [showSettings, setShowSettings] = useState(false);
+  const [escapeParentheses, setEscapeParentheses] = useState(() => readPromptOption("escapeParentheses", true));
+  const [promptSpaces, setPromptSpaces] = useState(() => readPromptOption("promptSpaces", false));
   const importInput = useRef<HTMLInputElement>(null);
   const searchSequence = useRef(0);
   const relatedSequence = useRef(0);
@@ -250,7 +269,9 @@ export function App() {
 
   function copy(format: "danbooru" | "prompt") {
     return attempt(async () => {
-      const data = await request<{ text: string }>(`/api/tag-list/export?format=${format}`);
+      const options =
+        format === "prompt" ? `&escape_parentheses=${escapeParentheses}&spaces=${promptSpaces}` : "";
+      const data = await request<{ text: string }>(`/api/tag-list/export?format=${format}${options}`);
       await navigator.clipboard.writeText(data.text);
       setMessage(`已複製${format === "danbooru" ? " Danbooru" : " Prompt"} 格式。`);
     });
@@ -409,6 +430,30 @@ export function App() {
                 <button onClick={() => replaceTags(tags.filter((_, i) => i !== index))}>×</button>
               </div>
             ))}
+          </div>
+          <div className="prompt-options">
+            <label>
+              <input
+                type="checkbox"
+                checked={escapeParentheses}
+                onChange={event => {
+                  setEscapeParentheses(event.target.checked);
+                  writePromptOption("escapeParentheses", event.target.checked);
+                }}
+              />
+              跳脫括號 \( \)（ComfyUI / A1111）
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={promptSpaces}
+                onChange={event => {
+                  setPromptSpaces(event.target.checked);
+                  writePromptOption("promptSpaces", event.target.checked);
+                }}
+              />
+              底線轉空格
+            </label>
           </div>
           <div className="copies">
             <button onClick={() => copy("danbooru")}>複製 Danbooru</button>

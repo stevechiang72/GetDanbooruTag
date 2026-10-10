@@ -474,9 +474,19 @@ def create_app(
         return TagListResponse(tags=tag_list_store.replace_tags(request.tags))
 
     @app.get("/api/tag-list/export", response_model=ExportResponse)
-    def export_tag_list(format: Literal["danbooru", "prompt"] = "danbooru") -> ExportResponse:
-        separator = " " if format == "danbooru" else ", "
-        return ExportResponse(text=separator.join(tag_list_store.get_tags()))
+    def export_tag_list(
+        format: Literal["danbooru", "prompt"] = "danbooru",
+        escape_parentheses: bool = True,
+        spaces: bool = False,
+    ) -> ExportResponse:
+        tags = tag_list_store.get_tags()
+        if format == "danbooru":
+            return ExportResponse(text=" ".join(tags))
+        if spaces:
+            tags = [tag.replace("_", " ") for tag in tags]
+        if escape_parentheses:
+            tags = [tag.replace("(", r"\(").replace(")", r"\)") for tag in tags]
+        return ExportResponse(text=", ".join(tags))
 
     @app.post("/api/tag-list/import", response_model=TagListResponse)
     def import_tag_list(request: TagListImportRequest) -> TagListResponse:
