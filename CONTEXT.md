@@ -77,5 +77,5 @@ _Avoid_: Tag 清單檔案、完整系統備份
 _Avoid_: Prompt 字串
 
 **Prompt 字串（Prompt String）**:
-以逗號加空格分隔 Tag 清單內容、可貼入 AI 繪圖工具（如 ComfyUI、A1111）的文字表示。Tag 內的括號（如 `ganyu_(genshin_impact)`）預設跳脫為 `\(` `\)`，避免被繪圖工具當成權重語法；底線預設保留，使用者可選擇轉為空格。目前不包含權重或負面 Prompt 語法。
+以逗號加空格分隔 Tag 清單內容、可貼入 AI 繪圖工具（如 ComfyUI、A1111）的文字表示。Tag 內的括號（如 `ganyu_(genshin_impact)`）預設跳脫為 `\(` `\)`，避免被繪圖工具當成權重語法；底線預設保留，使用者可選擇轉為空格。使用者可選擇依 Danbooru 分類排序（人數 Tag → 角色 → 作品 → 畫師 → 一般 → meta，同組內保留清單順序），並可在前後加上自己的前綴與後綴文字（如品質詞），前後綴照原文輸出、不跳脫也不加入 Tag 清單。無法確認分類的 Tag 視為一般 Tag。目前不包含權重或負面 Prompt 語法。
 _Avoid_: Danbooru 搜尋字串

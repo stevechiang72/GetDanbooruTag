@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -16,6 +16,14 @@ logger = logging.getLogger(__name__)
 LOCALIZATION_REQUEST_LIMIT = 20
 LOCALIZATION_BATCH_SIZE = 5
 LOCALIZATION_WARNING = "中文資料暫時無法產生"
+CATEGORY_LOOKUP_BATCH_SIZE = 100
+PROMPT_AFFIX_LIMIT = 2000
+
+# Danbooru's numeric tag categories, as returned by /tags.json.
+DANBOORU_CATEGORIES = {0: "general", 1: "artist", 3: "copyright", 4: "character", 5: "meta"}
+# Order used by "group" exports; subject-count tags (1girl, solo, ...) always come first.
+CATEGORY_GROUP_RANK = {"character": 1, "copyright": 2, "artist": 3, "general": 4, "meta": 5}
+SUBJECT_COUNT_TAG = re.compile(r"^(?:\d+\+?(?:girl|boy|other)s?|solo|no_humans|multiple_(?:girls|boys|others))$")
 
 
 class TagGateway(Protocol):
@@ -68,6 +76,12 @@ class LocalizationStore(Protocol):
         provider: str,
         model: str,
     ) -> None: ...
+
+
+class CategoryStore(Protocol):
+    def get_categories(self, tags: list[str]) -> dict[str, str]: ...
+
+    def save_categories(self, categories: dict[str, str]) -> None: ...
 
 
 class MemoryTagListStore:
@@ -149,6 +163,17 @@ class MemoryLocalizationStore:
             }
 
 
+class MemoryCategoryStore:
+    def __init__(self) -> None:
+        self._items: dict[str, str] = {}
+
+    def get_categories(self, tags: list[str]) -> dict[str, str]:
+        return {tag: self._items[tag] for tag in tags if tag in self._items}
+
+    def save_categories(self, categories: dict[str, str]) -> None:
+        self._items.update(categories)
+
+
 class SearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=200)
 
@@ -195,6 +220,8 @@ class TagListResponse(BaseModel):
 
 class ExportResponse(BaseModel):
     text: str
+    # Only present for grouped exports: tags whose Danbooru category could not be determined.
+    unresolved: list[str] | None = None
 
 
 class TagListImportRequest(BaseModel):
@@ -228,6 +255,14 @@ class CredentialRequest(BaseModel):
 
 class CredentialStatusResponse(BaseModel):
     configured: bool
+
+
+def _normalize_category(value: Any) -> str | None:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return DANBOORU_CATEGORIES.get(value)
+    if isinstance(value, str) and value.lower() in CATEGORY_GROUP_RANK:
+        return value.lower()
+    return None
 
 
 def _has_chinese_name(candidate: dict[str, Any]) -> bool:
@@ -273,6 +308,7 @@ def create_app(
     credential_store: CredentialStore | None = None,
     mapping_store: MappingStore | None = None,
     localization_store: LocalizationStore | None = None,
+    category_store: CategoryStore | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Danbooru Tag Explorer")
     tag_list_store = tag_list_store or MemoryTagListStore()
@@ -280,6 +316,7 @@ def create_app(
     credential_store = credential_store or MemoryCredentialStore()
     mapping_store = mapping_store or MemoryMappingStore()
     localization_store = localization_store or MemoryLocalizationStore()
+    category_store = category_store or MemoryCategoryStore()
 
     def settings_response() -> SettingsResponse:
         settings = settings_store.get()
@@ -473,20 +510,50 @@ def create_app(
     def replace_tag_list(request: TagListRequest) -> TagListResponse:
         return TagListResponse(tags=tag_list_store.replace_tags(request.tags))
 
-    @app.get("/api/tag-list/export", response_model=ExportResponse)
+    def resolve_categories(tags: list[str]) -> dict[str, str]:
+        """Cached Danbooru categories for the tags; tags Danbooru cannot confirm are left out."""
+        known = category_store.get_categories(tags)
+        missing = [tag for tag in tags if tag not in known]
+        for start in range(0, len(missing), CATEGORY_LOOKUP_BATCH_SIZE):
+            fetched: dict[str, str] = {}
+            for item in danbooru_gateway.verify_tags(missing[start : start + CATEGORY_LOOKUP_BATCH_SIZE]):
+                category = _normalize_category(item.get("category"))
+                if category and isinstance(item.get("name"), str):
+                    fetched[item["name"]] = category
+            if fetched:
+                category_store.save_categories(fetched)
+                known.update(fetched)
+        return known
+
+    @app.get("/api/tag-list/export", response_model=ExportResponse, response_model_exclude_none=True)
     def export_tag_list(
         format: Literal["danbooru", "prompt"] = "danbooru",
         escape_parentheses: bool = True,
         spaces: bool = False,
+        group: bool = False,
+        prefix: str = Query("", max_length=PROMPT_AFFIX_LIMIT),
+        suffix: str = Query("", max_length=PROMPT_AFFIX_LIMIT),
     ) -> ExportResponse:
         tags = tag_list_store.get_tags()
         if format == "danbooru":
             return ExportResponse(text=" ".join(tags))
+        unresolved: list[str] | None = None
+        if group:
+            categories = resolve_categories(tags)
+            unresolved = [tag for tag in tags if tag not in categories]
+
+            def rank(tag: str) -> int:
+                if SUBJECT_COUNT_TAG.match(tag):
+                    return 0
+                return CATEGORY_GROUP_RANK[categories.get(tag, "general")]
+
+            tags = sorted(tags, key=rank)
         if spaces:
             tags = [tag.replace("_", " ") for tag in tags]
         if escape_parentheses:
             tags = [tag.replace("(", r"\(").replace(")", r"\)") for tag in tags]
-        return ExportResponse(text=", ".join(tags))
+        parts = [prefix.strip(), *tags, suffix.strip()]
+        return ExportResponse(text=", ".join(part for part in parts if part), unresolved=unresolved)
 
     @app.post("/api/tag-list/import", response_model=TagListResponse)
     def import_tag_list(request: TagListImportRequest) -> TagListResponse:
@@ -535,6 +602,7 @@ def create_default_app() -> FastAPI:
         credential_store=credentials,
         mapping_store=store,
         localization_store=store,
+        category_store=store,
     )
     frontend_dir = Path(__file__).resolve().parents[2] / "frontend" / "dist"
     if frontend_dir.exists():

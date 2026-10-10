@@ -74,21 +74,29 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-function readPromptOption(key: string, fallback: boolean): boolean {
+function readPref(key: string): string | null {
   try {
-    const stored = localStorage.getItem(key);
-    return stored === null ? fallback : stored === "true";
+    return localStorage.getItem(key);
   } catch {
-    return fallback;
+    return null;
   }
 }
 
-function writePromptOption(key: string, value: boolean) {
+function writePref(key: string, value: string) {
   try {
-    localStorage.setItem(key, String(value));
+    localStorage.setItem(key, value);
   } catch {
     // 無法保存偏好時仍可使用目前的選擇。
   }
+}
+
+function readPromptOption(key: string, fallback: boolean): boolean {
+  const stored = readPref(key);
+  return stored === null ? fallback : stored === "true";
+}
+
+function writePromptOption(key: string, value: boolean) {
+  writePref(key, String(value));
 }
 
 export function App() {
@@ -103,6 +111,9 @@ export function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [escapeParentheses, setEscapeParentheses] = useState(() => readPromptOption("escapeParentheses", true));
   const [promptSpaces, setPromptSpaces] = useState(() => readPromptOption("promptSpaces", false));
+  const [groupByCategory, setGroupByCategory] = useState(() => readPromptOption("groupByCategory", false));
+  const [promptPrefix, setPromptPrefix] = useState(() => readPref("promptPrefix") ?? "");
+  const [promptSuffix, setPromptSuffix] = useState(() => readPref("promptSuffix") ?? "");
   const importInput = useRef<HTMLInputElement>(null);
   const searchSequence = useRef(0);
   const relatedSequence = useRef(0);
@@ -269,11 +280,20 @@ export function App() {
 
   function copy(format: "danbooru" | "prompt") {
     return attempt(async () => {
-      const options =
-        format === "prompt" ? `&escape_parentheses=${escapeParentheses}&spaces=${promptSpaces}` : "";
-      const data = await request<{ text: string }>(`/api/tag-list/export?format=${format}${options}`);
+      const params = new URLSearchParams({ format });
+      if (format === "prompt") {
+        params.set("escape_parentheses", String(escapeParentheses));
+        params.set("spaces", String(promptSpaces));
+        params.set("group", String(groupByCategory));
+        params.set("prefix", promptPrefix);
+        params.set("suffix", promptSuffix);
+      }
+      const data = await request<{ text: string; unresolved?: string[] }>(`/api/tag-list/export?${params}`);
       await navigator.clipboard.writeText(data.text);
-      setMessage(`已複製${format === "danbooru" ? " Danbooru" : " Prompt"} 格式。`);
+      const unresolved = data.unresolved?.length
+        ? `（${data.unresolved.length} 個 Tag 無法確認分類，已視為一般 Tag）`
+        : "";
+      setMessage(`已複製${format === "danbooru" ? " Danbooru" : " Prompt"} 格式。${unresolved}`);
     });
   }
 
@@ -454,6 +474,33 @@ export function App() {
               />
               底線轉空格
             </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={groupByCategory}
+                onChange={event => {
+                  setGroupByCategory(event.target.checked);
+                  writePromptOption("groupByCategory", event.target.checked);
+                }}
+              />
+              依分類排序（人數→角色→作品→畫師→一般→meta）
+            </label>
+            <input
+              value={promptPrefix}
+              placeholder="前綴，例如 masterpiece, best quality"
+              onChange={event => {
+                setPromptPrefix(event.target.value);
+                writePref("promptPrefix", event.target.value);
+              }}
+            />
+            <input
+              value={promptSuffix}
+              placeholder="後綴"
+              onChange={event => {
+                setPromptSuffix(event.target.value);
+                writePref("promptSuffix", event.target.value);
+              }}
+            />
           </div>
           <div className="copies">
             <button onClick={() => copy("danbooru")}>複製 Danbooru</button>

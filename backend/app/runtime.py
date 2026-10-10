@@ -43,6 +43,7 @@ class SqliteStore:
                 CREATE TABLE IF NOT EXISTS local_mapping (
                     chinese_query TEXT PRIMARY KEY, tag TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
+                CREATE TABLE IF NOT EXISTS tag_categories (tag TEXT PRIMARY KEY, category TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS tag_localizations (
                     tag TEXT PRIMARY KEY,
                     chinese_name TEXT NOT NULL,
@@ -168,6 +169,26 @@ class SqliteStore:
         with self._connect() as connection:
             mappings = connection.execute("SELECT chinese_query, tag FROM local_mapping ORDER BY chinese_query").fetchall()
         return {"version": 1, "settings": self.get(), "tag_list": self.get_tags(), "local_mappings": [dict(row) for row in mappings]}
+
+    def get_categories(self, tags: list[str]) -> dict[str, str]:
+        if not tags:
+            return {}
+        placeholders = ",".join("?" for _ in tags)
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"SELECT tag, category FROM tag_categories WHERE tag IN ({placeholders})", tags
+            ).fetchall()
+        return {row["tag"]: row["category"] for row in rows}
+
+    def save_categories(self, categories: dict[str, str]) -> None:
+        if not categories:
+            return
+        with self._connect() as connection:
+            connection.executemany(
+                "INSERT INTO tag_categories(tag, category) VALUES (?, ?) "
+                "ON CONFLICT(tag) DO UPDATE SET category=excluded.category",
+                categories.items(),
+            )
 
 
 class WindowsCredentialStore:
@@ -367,7 +388,7 @@ class ConfiguredAiProvider:
             json={"model": settings["ollama_model"], "stream": False, "format": "json", "messages": [{"role": "user", "content": prompt}]},
         )
         response.raise_for_status()
-        return json.loads(response.json()["message"]["content"])
+        return json.loads(response.json()["choices"][0]["message"]["content"])
 
     def _gemini(self, prompt: str, settings: dict[str, str]) -> dict[str, Any]:
         api_key = self.credentials.get_secret("gemini_api_key")
