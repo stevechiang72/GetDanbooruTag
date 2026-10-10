@@ -1,6 +1,8 @@
+import httpx
 from fastapi.testclient import TestClient
 
 from backend.app.main import MemoryLocalizationStore, create_app
+from backend.app.runtime import DanbooruGateway
 
 
 class PupilsGateway:
@@ -100,3 +102,31 @@ def test_existing_chinese_from_ai_inference_is_not_requested_again():
     ]
     assert response.json()["localization_pending"] == []
     assert ai.localization_calls == []
+
+
+def test_danbooru_gateway_uses_injected_client_for_autocomplete():
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=[{"value": "blue_eyes", "category": 0, "post_count": 5}])
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+
+    result = DanbooruGateway(client=client).search_tags("Blue Eyes")
+
+    assert result[0]["name"] == "blue_eyes"
+    assert requests[0].url.params["search[query]"] == "blue_eyes"
+
+
+def test_danbooru_gateway_returns_no_candidates_on_http_error():
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(500)))
+
+    assert DanbooruGateway(client=client).search_tags("blue eyes") == []
+
+
+def test_danbooru_gateway_default_client_identifies_the_app():
+    gateway = DanbooruGateway()
+
+    assert gateway._client.headers["User-Agent"].startswith("DanbooruTagExplorer")
+    assert gateway._client.timeout.read == 12

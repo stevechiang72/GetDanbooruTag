@@ -1,3 +1,4 @@
+import httpx
 from fastapi.testclient import TestClient
 
 from backend.app.main import MemoryLocalizationStore, create_app
@@ -51,23 +52,17 @@ def test_related_tags_use_cached_chinese_and_return_the_rest_as_pending():
     assert response.json()["localization_pending"] == ["heterochromia"]
 
 
-def test_danbooru_related_response_uses_nested_tag_records(monkeypatch):
-    class Response:
-        def raise_for_status(self):
-            return None
+def test_danbooru_related_response_uses_nested_tag_records():
+    payload = {
+        "query": "blue_hair",
+        "related_tags": [
+            {"tag": {"name": "blue_hair", "post_count": 1000, "is_deprecated": False}},
+            {"tag": {"name": "long_hair", "post_count": 800, "is_deprecated": False}},
+            {"tag": {"name": "old_tag", "post_count": 10, "is_deprecated": True}},
+        ],
+    }
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=payload)))
 
-        def json(self):
-            return {
-                "query": "blue_hair",
-                "related_tags": [
-                    {"tag": {"name": "blue_hair", "post_count": 1000, "is_deprecated": False}},
-                    {"tag": {"name": "long_hair", "post_count": 800, "is_deprecated": False}},
-                    {"tag": {"name": "old_tag", "post_count": 10, "is_deprecated": True}},
-                ],
-            }
-
-    monkeypatch.setattr("backend.app.runtime.httpx.get", lambda *args, **kwargs: Response())
-
-    result = DanbooruGateway().related_tags("blue_hair", "cosine")
+    result = DanbooruGateway(client=client).related_tags("blue_hair", "cosine")
 
     assert result == [{"name": "long_hair", "post_count": 800, "source": "danbooru_related"}]

@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -22,10 +24,15 @@ class SqliteStore:
         self.database_path = database_path or application_data_dir() / "danbooru_tag_explorer.sqlite3"
         self._initialize()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         connection = sqlite3.connect(self.database_path)
         connection.row_factory = sqlite3.Row
-        return connection
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     def _initialize(self) -> None:
         with self._connect() as connection:
@@ -179,16 +186,20 @@ class WindowsCredentialStore:
 class DanbooruGateway:
     base_url = "https://danbooru.donmai.us"
 
+    def __init__(self, client: httpx.Client | None = None) -> None:
+        self._client = client or httpx.Client(
+            headers={"User-Agent": "DanbooruTagExplorer/0.1 (local personal tool)"},
+            timeout=12,
+        )
+
     def search_tags(self, query: str) -> list[dict[str, Any]]:
         search = query.strip().lower().replace(" ", "_")
         if not search:
             return []
         try:
-            response = httpx.get(
+            response = self._client.get(
                 f"{self.base_url}/autocomplete.json",
                 params={"search[query]": search, "search[type]": "tag", "limit": 20},
-                headers={"User-Agent": "DanbooruTagExplorer/0.1 (local personal tool)"},
-                timeout=12,
             )
             response.raise_for_status()
             payload = response.json()
@@ -212,11 +223,9 @@ class DanbooruGateway:
 
     def related_tags(self, tag_name: str, order: str = "cosine") -> list[dict[str, Any]]:
         try:
-            response = httpx.get(
+            response = self._client.get(
                 f"{self.base_url}/related_tag.json",
                 params={"search[query]": tag_name, "search[order]": order, "limit": 20},
-                headers={"User-Agent": "DanbooruTagExplorer/0.1 (local personal tool)"},
-                timeout=12,
             )
             response.raise_for_status()
             payload = response.json()
@@ -246,9 +255,15 @@ class DanbooruGateway:
 
 
 class ConfiguredAiProvider:
-    def __init__(self, settings: SqliteStore, credentials: WindowsCredentialStore) -> None:
+    def __init__(
+        self,
+        settings: SqliteStore,
+        credentials: WindowsCredentialStore,
+        client: httpx.Client | None = None,
+    ) -> None:
         self.settings = settings
         self.credentials = credentials
+        self._client = client or httpx.Client(timeout=45)
 
     def infer_candidates(self, query: str) -> list[dict[str, Any]]:
         return self._request(query, "將此中文或英文概念轉成可能存在的 Danbooru 英文標籤")
@@ -322,10 +337,9 @@ class ConfiguredAiProvider:
         return self._gemini(prompt, settings)
 
     def _ollama(self, prompt: str, settings: dict[str, str]) -> dict[str, Any]:
-        response = httpx.post(
+        response = self._client.post(
             f"{settings['ollama_endpoint'].rstrip('/')}/api/chat",
             json={"model": settings["ollama_model"], "stream": False, "format": "json", "messages": [{"role": "user", "content": prompt}]},
-            timeout=45,
         )
         response.raise_for_status()
         return json.loads(response.json()["message"]["content"])
@@ -334,11 +348,10 @@ class ConfiguredAiProvider:
         api_key = self.credentials.get_secret("gemini_api_key")
         if not api_key:
             raise RuntimeError("Gemini API key is not configured")
-        response = httpx.post(
+        response = self._client.post(
             f"https://generativelanguage.googleapis.com/v1beta/models/{settings['gemini_model']}:generateContent",
-            params={"key": api_key},
+            headers={"x-goog-api-key": api_key},
             json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"responseMimeType": "application/json"}},
-            timeout=45,
         )
         response.raise_for_status()
         text = response.json()["candidates"][0]["content"]["parts"][0]["text"]
