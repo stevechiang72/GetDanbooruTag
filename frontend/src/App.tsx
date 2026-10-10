@@ -61,10 +61,15 @@ function mergeLocalizations(items: Candidate[], localized: LocalizationsPayload[
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, { headers: { "Content-Type": "application/json" }, ...init });
+  let response: Response;
+  try {
+    response = await fetch(path, { headers: { "Content-Type": "application/json" }, ...init });
+  } catch {
+    throw new Error("無法連線至本機服務，請確認程式仍在執行。");
+  }
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw new Error(body.detail ?? "操作失敗");
+    throw new Error(typeof body.detail === "string" ? body.detail : "操作失敗");
   }
   return response.json() as Promise<T>;
 }
@@ -74,6 +79,7 @@ export function App() {
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [similar, setSimilar] = useState<Candidate[]>([]);
   const [related, setRelated] = useState<Candidate[]>([]);
+  const [relatedOrder, setRelatedOrder] = useState("cosine");
   const [tags, setTags] = useState<string[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [message, setMessage] = useState("輸入中文或英文概念，開始找 Tag。");
@@ -84,11 +90,18 @@ export function App() {
   const similarSequence = useRef(0);
   const localizationQueue = useRef<Promise<void>>(Promise.resolve());
 
-  const loadTags = () => request<{ tags: string[] }>("/api/tag-list").then(data => setTags(data.tags));
   useEffect(() => {
-    loadTags();
+    request<{ tags: string[] }>("/api/tag-list").then(data => setTags(data.tags)).catch(() => setMessage("無法讀取 Tag 清單。"));
     request<Settings>("/api/settings").then(setSettings).catch(() => setMessage("無法讀取設定。"));
   }, []);
+
+  async function attempt(action: () => Promise<void>) {
+    try {
+      await action();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "操作失敗");
+    }
+  }
 
   function statusMessage(base: string, warning?: string | null) {
     return warning ? `${base} ${warning}` : base;
@@ -130,6 +143,7 @@ export function App() {
     setMessage("正在搜尋 Danbooru…");
     setSimilar([]);
     setRelated([]);
+    setRelatedOrder("cosine");
     try {
       const data = await request<SearchPayload>("/api/search", {
         method: "POST",
@@ -211,52 +225,66 @@ export function App() {
     }
   }
 
-  async function rememberMapping(tag: string) {
-    if (!query.trim()) return;
-    await request("/api/mappings", { method: "PUT", body: JSON.stringify({ query, tag }) });
-    setMessage(`已記住「${query}」對應 ${tag}。`);
-  }
-
-  async function addTag(tag: string) {
-    if (tags.includes(tag)) return;
-    const data = await request<{ tags: string[] }>("/api/tag-list", {
-      method: "PUT",
-      body: JSON.stringify({ tags: [...tags, tag] }),
+  function rememberMapping(tag: string) {
+    if (!query.trim()) return Promise.resolve();
+    return attempt(async () => {
+      await request("/api/mappings", { method: "PUT", body: JSON.stringify({ query, tag }) });
+      setMessage(`已記住「${query}」對應 ${tag}。`);
     });
-    setTags(data.tags);
   }
 
-  async function copy(format: "danbooru" | "prompt") {
-    const data = await request<{ text: string }>(`/api/tag-list/export?format=${format}`);
-    await navigator.clipboard.writeText(data.text);
-    setMessage(`已複製${format === "danbooru" ? " Danbooru" : " Prompt"} 格式。`);
-  }
-
-  async function exportTextFile() {
-    const data = await request<{ text: string }>("/api/tag-list/export?format=danbooru");
-    const url = URL.createObjectURL(new Blob([data.text], { type: "text/plain;charset=utf-8" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "danbooru-tags.txt";
-    link.click();
-    URL.revokeObjectURL(url);
-    setMessage("已匯出 UTF-8 Tag 清單。");
-  }
-
-  async function importTextFile(file?: File) {
-    if (!file) return;
-    const text = await file.text();
-    const data = await request<{ tags: string[] }>("/api/tag-list/import", {
-      method: "POST",
-      body: JSON.stringify({ text, mode: "merge" }),
+  function replaceTags(nextTags: string[]) {
+    return attempt(async () => {
+      const data = await request<{ tags: string[] }>("/api/tag-list", {
+        method: "PUT",
+        body: JSON.stringify({ tags: nextTags }),
+      });
+      setTags(data.tags);
     });
-    setTags(data.tags);
-    setMessage("已合併匯入 Tag 清單並去除重複。");
   }
 
-  async function saveSettings(event: React.FormEvent<HTMLFormElement>) {
+  function addTag(tag: string) {
+    if (tags.includes(tag)) return Promise.resolve();
+    return replaceTags([...tags, tag]);
+  }
+
+  function copy(format: "danbooru" | "prompt") {
+    return attempt(async () => {
+      const data = await request<{ text: string }>(`/api/tag-list/export?format=${format}`);
+      await navigator.clipboard.writeText(data.text);
+      setMessage(`已複製${format === "danbooru" ? " Danbooru" : " Prompt"} 格式。`);
+    });
+  }
+
+  function exportTextFile() {
+    return attempt(async () => {
+      const data = await request<{ text: string }>("/api/tag-list/export?format=danbooru");
+      const url = URL.createObjectURL(new Blob([data.text], { type: "text/plain;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "danbooru-tags.txt";
+      link.click();
+      URL.revokeObjectURL(url);
+      setMessage("已匯出 UTF-8 Tag 清單。");
+    });
+  }
+
+  function importTextFile(file?: File) {
+    if (!file) return Promise.resolve();
+    return attempt(async () => {
+      const text = await file.text();
+      const data = await request<{ tags: string[] }>("/api/tag-list/import", {
+        method: "POST",
+        body: JSON.stringify({ text, mode: "merge" }),
+      });
+      setTags(data.tags);
+      setMessage("已合併匯入 Tag 清單並去除重複。");
+    });
+  }
+
+  function saveSettings(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!settings) return;
+    if (!settings) return Promise.resolve();
     const data = new FormData(event.currentTarget);
     const next = {
       ...settings,
@@ -265,22 +293,27 @@ export function App() {
       ollama_endpoint: String(data.get("ollama_endpoint")),
       gemini_model: String(data.get("gemini_model")),
     };
-    const saved = await request<Settings>("/api/settings", { method: "PUT", body: JSON.stringify(next) });
-    setSettings(saved);
-    setShowSettings(false);
-    setMessage("設定已儲存。API Key 不會顯示或存入瀏覽器。");
+    return attempt(async () => {
+      const saved = await request<Settings>("/api/settings", { method: "PUT", body: JSON.stringify(next) });
+      setSettings(saved);
+      setShowSettings(false);
+      setMessage("設定已儲存。API Key 不會顯示或存入瀏覽器。");
+    });
   }
 
-  async function saveGeminiKey(event: React.FormEvent<HTMLFormElement>) {
+  function saveGeminiKey(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    await request("/api/credentials/gemini", {
-      method: "PUT",
-      body: JSON.stringify({ api_key: String(data.get("gemini_key")) }),
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    return attempt(async () => {
+      await request("/api/credentials/gemini", {
+        method: "PUT",
+        body: JSON.stringify({ api_key: String(data.get("gemini_key")) }),
+      });
+      setSettings(current => (current ? { ...current, gemini_credentials_configured: true } : current));
+      form.reset();
+      setMessage("Gemini API Key 已保存到 Windows Credential Manager。");
     });
-    setSettings(current => (current ? { ...current, gemini_credentials_configured: true } : current));
-    event.currentTarget.reset();
-    setMessage("Gemini API Key 已保存到 Windows Credential Manager。");
   }
 
   const cards = (items: Candidate[]) =>
@@ -320,7 +353,7 @@ export function App() {
         <input
           value={query}
           onChange={event => setQuery(event.target.value)}
-          onKeyDown={event => event.key === "Enter" && search()}
+          onKeyDown={event => event.key === "Enter" && !event.nativeEvent.isComposing && search()}
           placeholder="例如：制服、藍色頭髮、school uniform"
         />
         <button onClick={search}>搜尋</button>
@@ -340,7 +373,13 @@ export function App() {
             <div className="panel-title">
               <h2>Related Tags</h2>
               {candidates[0] && (
-                <select onChange={event => loadRelated(candidates[0].name, event.target.value)} defaultValue="cosine">
+                <select
+                  value={relatedOrder}
+                  onChange={event => {
+                    setRelatedOrder(event.target.value);
+                    void loadRelated(candidates[0].name, event.target.value);
+                  }}
+                >
                   <option value="cosine">Cosine</option>
                   <option value="frequency">Frequency</option>
                   <option value="jaccard">Jaccard</option>
@@ -367,16 +406,7 @@ export function App() {
             {tags.map((tag, index) => (
               <div key={tag}>
                 <code>{tag}</code>
-                <button
-                  onClick={() =>
-                    request<{ tags: string[] }>("/api/tag-list", {
-                      method: "PUT",
-                      body: JSON.stringify({ tags: tags.filter((_, i) => i !== index) }),
-                    }).then(data => setTags(data.tags))
-                  }
-                >
-                  ×
-                </button>
+                <button onClick={() => replaceTags(tags.filter((_, i) => i !== index))}>×</button>
               </div>
             ))}
           </div>
