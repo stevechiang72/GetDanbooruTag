@@ -46,7 +46,7 @@ class FailingAiProvider(RecordingAiProvider):
         return []
 
     def infer_similar_tags(self, tag: str):
-        raise RuntimeError("Ollama connection failed")
+        raise RuntimeError("Strata connection failed")
 
 
 def test_similar_tags_are_generated_only_by_explicit_request():

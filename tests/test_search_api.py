@@ -66,8 +66,8 @@ def test_search_attaches_cached_chinese_without_marking_it_pending():
     store = MemoryLocalizationStore()
     store.save_localizations(
         [{"name": "pupils", "chinese_name": "瞳孔", "description": "眼睛中央的開口。"}],
-        provider="ollama",
-        model="translategemma:4b",
+        provider="strata",
+        model="qwen3.8-flash-next-coder-iq1_m",
     )
     ai = RecordingAiProvider()
     client = TestClient(

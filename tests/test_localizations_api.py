@@ -56,7 +56,7 @@ def test_localizations_are_processed_in_batches_of_five_and_cached():
 
     assert first.status_code == 200
     assert first.json()["missing_tags"] == []
-    assert first.json()["provider"] == "ollama"
+    assert first.json()["provider"] == "strata"
     assert first.json()["localization_warning"] is None
     assert [item["name"] for item in first.json()["localizations"]] == tags
     assert first.json()["localizations"][0]["description"] == "tag_0 的中文說明。"
@@ -93,7 +93,7 @@ def test_invalid_or_missing_batch_items_are_retried_one_at_a_time():
 class FailingLocalizer(BatchLocalizer):
     def localize_tags(self, tags: list[str]):
         self.calls.append(list(tags))
-        raise RuntimeError("Ollama unavailable")
+        raise RuntimeError("Strata unavailable")
 
 
 def test_localization_failure_is_non_blocking_and_never_switches_provider():
@@ -106,7 +106,7 @@ def test_localization_failure_is_non_blocking_and_never_switches_provider():
     assert response.json() == {
         "localizations": [],
         "missing_tags": ["blue_pupils"],
-        "provider": "ollama",
+        "provider": "strata",
         "localization_warning": "中文資料暫時無法產生",
     }
     assert ai.calls == [["blue_pupils"]]
@@ -129,7 +129,7 @@ def test_refresh_ignores_cache_and_replaces_the_localization():
     store = MemoryLocalizationStore()
     store.save_localizations(
         [{"name": "blue_pupils", "chinese_name": "舊翻譯", "description": "舊說明。"}],
-        provider="ollama",
+        provider="strata",
         model="old-model",
     )
     client = TestClient(

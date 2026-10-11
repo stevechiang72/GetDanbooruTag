@@ -39,8 +39,8 @@ def test_related_tags_use_cached_chinese_and_return_the_rest_as_pending():
     store = MemoryLocalizationStore()
     store.save_localizations(
         [{"name": "eyes", "chinese_name": "眼睛", "description": "角色的眼睛。"}],
-        provider="ollama",
-        model="translategemma:4b",
+        provider="strata",
+        model="qwen3.8-flash-next-coder-iq1_m",
     )
     client = TestClient(
         create_app(

@@ -212,9 +212,9 @@ class MemoryPresetStore:
 class MemorySettingsStore:
     def __init__(self) -> None:
         self._settings = {
-            "inference_provider": "ollama",
-            "ollama_model": "translategemma:4b",
-            "ollama_endpoint": "http://127.0.0.1:11434",
+            "inference_provider": "strata",
+            "strata_model": "qwen3.8-flash-next-coder-iq1_m",
+            "strata_endpoint": "http://127.0.0.1:8080",
             "gemini_model": "gemini-2.5-flash",
         }
 
@@ -305,7 +305,7 @@ class LocalizationsRequest(BaseModel):
 class LocalizationsResponse(BaseModel):
     localizations: list[dict[str, str]]
     missing_tags: list[str]
-    provider: Literal["ollama", "gemini"]
+    provider: Literal["strata", "gemini"]
     localization_warning: str | None = None
 
 
@@ -416,16 +416,16 @@ class BackupResponse(BaseModel):
 
 
 class SettingsRequest(BaseModel):
-    inference_provider: Literal["gemini", "ollama"]
-    ollama_model: str = Field(max_length=200)
-    ollama_endpoint: str = Field(default="http://127.0.0.1:11434", max_length=500)
+    inference_provider: Literal["gemini", "strata"]
+    strata_model: str = Field(max_length=200)
+    strata_endpoint: str = Field(default="http://127.0.0.1:8080", max_length=500)
     gemini_model: str = Field(default="gemini-2.5-flash", max_length=200)
 
 
 class SettingsResponse(BaseModel):
-    inference_provider: Literal["gemini", "ollama"]
-    ollama_model: str
-    ollama_endpoint: str
+    inference_provider: Literal["gemini", "strata"]
+    strata_model: str
+    strata_endpoint: str
     gemini_model: str
     danbooru_credentials_configured: bool
     gemini_credentials_configured: bool
@@ -506,8 +506,8 @@ def create_app(
         settings = settings_store.get()
         return SettingsResponse(
             inference_provider=settings["inference_provider"],
-            ollama_model=settings["ollama_model"],
-            ollama_endpoint=settings.get("ollama_endpoint", "http://127.0.0.1:11434"),
+            strata_model=settings["strata_model"],
+            strata_endpoint=settings.get("strata_endpoint", "http://127.0.0.1:8080"),
             gemini_model=settings.get("gemini_model", "gemini-2.5-flash"),
             danbooru_credentials_configured=credential_store.is_configured("danbooru_api_key"),
             gemini_credentials_configured=credential_store.is_configured("gemini_api_key"),
@@ -546,12 +546,12 @@ def create_app(
         ))[:LOCALIZATION_REQUEST_LIMIT]
         return result, pending
 
-    def selected_provider() -> tuple[Literal["ollama", "gemini"], str]:
+    def selected_provider() -> tuple[Literal["strata", "gemini"], str]:
         settings = settings_store.get()
-        provider: Literal["ollama", "gemini"] = (
-            "gemini" if settings.get("inference_provider") == "gemini" else "ollama"
+        provider: Literal["strata", "gemini"] = (
+            "gemini" if settings.get("inference_provider") == "gemini" else "strata"
         )
-        model = settings.get("gemini_model", "") if provider == "gemini" else settings.get("ollama_model", "")
+        model = settings.get("gemini_model", "") if provider == "gemini" else settings.get("strata_model", "")
         return provider, model
 
     def request_localization_batch(tags: list[str]) -> dict[str, dict[str, str]] | None:

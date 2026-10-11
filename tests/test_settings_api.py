@@ -34,7 +34,7 @@ def test_settings_expose_configuration_state_but_never_api_key_values():
 
     saved = client.put(
         "/api/settings",
-        json={"inference_provider": "ollama", "ollama_model": "translategemma:4b"},
+        json={"inference_provider": "strata", "strata_model": "qwen3.8-flash-next-coder-iq1_m"},
     )
     configured = client.put("/api/credentials/gemini", json={"api_key": "secret-value"})
     settings = client.get("/api/settings")
@@ -43,9 +43,9 @@ def test_settings_expose_configuration_state_but_never_api_key_values():
     assert configured.status_code == 200
     assert settings.status_code == 200
     assert settings.json() == {
-        "inference_provider": "ollama",
-        "ollama_model": "translategemma:4b",
-        "ollama_endpoint": "http://127.0.0.1:11434",
+        "inference_provider": "strata",
+        "strata_model": "qwen3.8-flash-next-coder-iq1_m",
+        "strata_endpoint": "http://127.0.0.1:8080",
         "gemini_model": "gemini-2.5-flash",
         "danbooru_credentials_configured": False,
         "gemini_credentials_configured": True,

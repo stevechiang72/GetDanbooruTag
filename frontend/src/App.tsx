@@ -25,14 +25,14 @@ type LocalizationsPayload = {
     localization_source: "cache" | "ai_inference";
   }>;
   missing_tags: string[];
-  provider: "ollama" | "gemini";
+  provider: "strata" | "gemini";
   localization_warning?: string | null;
 };
 
 type Settings = {
-  inference_provider: "ollama" | "gemini";
-  ollama_model: string;
-  ollama_endpoint: string;
+  inference_provider: "strata" | "gemini";
+  strata_model: string;
+  strata_endpoint: string;
   gemini_model: string;
   danbooru_credentials_configured: boolean;
   gemini_credentials_configured: boolean;
@@ -200,7 +200,7 @@ export function App() {
 
   async function generateSimilar(tag: string) {
     const sequence = ++similarSequence.current;
-    setMessage(`使用 ${settings?.inference_provider === "gemini" ? "Gemini" : "本機 Ollama"} 推測相似 Tag…`);
+    setMessage(`使用 ${settings?.inference_provider === "gemini" ? "Gemini" : "本機 Strata"} 推測相似 Tag…`);
     try {
       const data = await request<SearchPayload>("/api/similar-tags", {
         method: "POST",
@@ -286,9 +286,9 @@ export function App() {
     const data = new FormData(event.currentTarget);
     const next = {
       ...settings,
-      inference_provider: data.get("provider") as "ollama" | "gemini",
-      ollama_model: String(data.get("ollama_model")),
-      ollama_endpoint: String(data.get("ollama_endpoint")),
+      inference_provider: data.get("provider") as "strata" | "gemini",
+      strata_model: String(data.get("strata_model")),
+      strata_endpoint: String(data.get("strata_endpoint")),
       gemini_model: String(data.get("gemini_model")),
     };
     return attempt(async () => {
@@ -432,23 +432,23 @@ export function App() {
             <label>
               AI 供應商
               <select name="provider" defaultValue={settings.inference_provider}>
-                <option value="ollama">本機 Ollama</option>
+                <option value="strata">本機 Strata</option>
                 <option value="gemini">Gemini</option>
               </select>
             </label>
             <label>
-              Ollama 位址
-              <input name="ollama_endpoint" defaultValue={settings.ollama_endpoint} />
+              Strata 位址
+              <input name="strata_endpoint" defaultValue={settings.strata_endpoint} />
             </label>
             <label>
-              Ollama 模型
-              <input name="ollama_model" defaultValue={settings.ollama_model} />
+              Strata 模型
+              <input name="strata_model" defaultValue={settings.strata_model} />
             </label>
             <label>
               Gemini 模型
               <input name="gemini_model" defaultValue={settings.gemini_model} />
             </label>
-            <p>Gemini 會把本次文字查詢傳送至 Google；本機 Ollama 不會。系統不會自動切換供應商。</p>
+            <p>Gemini 會把本次文字查詢傳送至 Google；本機 Strata 不會。系統不會自動切換供應商。</p>
             <button>儲存設定</button>
           </form>
           <form className="credential" onSubmit={saveGeminiKey}>

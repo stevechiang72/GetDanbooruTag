@@ -1,14 +1,16 @@
+import json
+
 import httpx
 
 from backend.app.runtime import ConfiguredAiProvider
 
 
-class OllamaSettings:
+class StrataSettings:
     def get(self):
         return {
-            "inference_provider": "ollama",
-            "ollama_model": "translategemma:4b",
-            "ollama_endpoint": "http://127.0.0.1:11434",
+            "inference_provider": "strata",
+            "strata_model": "qwen3.8-flash-next-coder-iq1_m",
+            "strata_endpoint": "http://127.0.0.1:8080",
             "gemini_model": "gemini-2.5-flash",
         }
 
@@ -19,7 +21,7 @@ class NoCredentials:
 
 
 def test_localizer_restores_original_english_tags_from_numeric_indices():
-    provider = ConfiguredAiProvider(OllamaSettings(), NoCredentials())
+    provider = ConfiguredAiProvider(StrataSettings(), NoCredentials())
     provider._complete = lambda prompt: {  # type: ignore[method-assign]
         "translations": [
             {"index": 0, "chinese_name": "藍色瞳孔", "description": "藍色的瞳孔。"},
@@ -37,7 +39,7 @@ def test_localizer_restores_original_english_tags_from_numeric_indices():
     ]
 
 
-class GeminiSettings(OllamaSettings):
+class GeminiSettings(StrataSettings):
     def get(self):
         return {**super().get(), "inference_provider": "gemini"}
 
@@ -63,3 +65,24 @@ def test_gemini_api_key_is_sent_in_header_not_url():
     assert [item["name"] for item in result] == ["blue_eyes"]
     assert "secret-key" not in str(requests[0].url)
     assert requests[0].headers["x-goog-api-key"] == "secret-key"
+
+
+def test_strata_uses_openai_compatible_chat_completions():
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        body = {"choices": [{"message": {"content": '{"tags": [{"name": "blue_eyes"}]}'}}]}
+        return httpx.Response(200, json=body)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    provider = ConfiguredAiProvider(StrataSettings(), NoCredentials(), client=client)
+
+    result = provider.infer_candidates("藍色眼睛")
+
+    assert [item["name"] for item in result] == ["blue_eyes"]
+    assert str(requests[0].url) == "http://127.0.0.1:8080/v1/chat/completions"
+    sent = json.loads(requests[0].content)
+    assert sent["model"] == "qwen3.8-flash-next-coder-iq1_m"
+    assert sent["response_format"] == {"type": "json_object"}
+    assert sent["chat_template_kwargs"] == {"enable_thinking": False}

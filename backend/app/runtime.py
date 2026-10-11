@@ -102,12 +102,17 @@ class SqliteStore:
                     FROM tag_localization
                     """
                 )
+            # Ollama was replaced by Strata (ADR 0006); its endpoint and model do not carry over.
+            connection.execute(
+                "UPDATE settings SET value = 'strata' WHERE key = 'inference_provider' AND value = 'ollama'"
+            )
+            connection.execute("DELETE FROM settings WHERE key IN ('ollama_model', 'ollama_endpoint')")
 
     def get(self) -> dict[str, str]:
         defaults = {
-            "inference_provider": "ollama",
-            "ollama_model": "translategemma:4b",
-            "ollama_endpoint": "http://127.0.0.1:11434",
+            "inference_provider": "strata",
+            "strata_model": "qwen3.8-flash-next-coder-iq1_m",
+            "strata_endpoint": "http://127.0.0.1:8080",
             "gemini_model": "gemini-2.5-flash",
         }
         with self._connect() as connection:
@@ -545,14 +550,22 @@ class ConfiguredAiProvider:
 
     def _complete(self, prompt: str) -> dict[str, Any]:
         settings = self.settings.get()
-        if settings["inference_provider"] == "ollama":
-            return self._ollama(prompt, settings)
+        if settings["inference_provider"] == "strata":
+            return self._strata(prompt, settings)
         return self._gemini(prompt, settings)
 
-    def _ollama(self, prompt: str, settings: dict[str, str]) -> dict[str, Any]:
+    def _strata(self, prompt: str, settings: dict[str, str]) -> dict[str, Any]:
         response = self._client.post(
-            f"{settings['ollama_endpoint'].rstrip('/')}/api/chat",
-            json={"model": settings["ollama_model"], "stream": False, "format": "json", "messages": [{"role": "user", "content": prompt}]},
+            f"{settings['strata_endpoint'].rstrip('/')}/v1/chat/completions",
+            json={
+                "model": settings["strata_model"],
+                "stream": False,
+                "temperature": 0,
+                "response_format": {"type": "json_object"},
+                # Strata serves a reasoning model; thinking pushes a 5-tag batch past the client timeout.
+                "chat_template_kwargs": {"enable_thinking": False},
+                "messages": [{"role": "user", "content": prompt}],
+            },
         )
         response.raise_for_status()
         return json.loads(response.json()["choices"][0]["message"]["content"])
