@@ -168,16 +168,25 @@ export function TagListPanel({ tags, negativeTags, weights, reload, setMessage, 
       return;
     }
     const sequence = ++analysisSequence.current;
-    const timer = window.setTimeout(() => {
+    let retryTimer: number | undefined;
+    const load = (canRetry: boolean) =>
       request<Analysis>("/api/tag-list/analysis")
         .then(data => {
-          if (sequence === analysisSequence.current) setAnalysis(data);
+          if (sequence !== analysisSequence.current) return;
+          setAnalysis(data);
+          // 「查無」也可能只是剛好遇到暫時連不上 Danbooru，所以多查一次再下結論。
+          if (canRetry && data.tags.some(item => item.status === "unknown")) {
+            retryTimer = window.setTimeout(() => void load(false), 4000);
+          }
         })
         .catch(() => {
           if (sequence === analysisSequence.current) setAnalysis(null);
         });
-    }, 500);
-    return () => window.clearTimeout(timer);
+    const timer = window.setTimeout(() => void load(true), 500);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearTimeout(retryTimer);
+    };
     // 內容沒變（例如只調整權重）時不必再查一次 Danbooru，所以用內容而非陣列本身當依賴。
   }, [tags.join("|"), negativeTags.join("|")]);
 
@@ -423,6 +432,14 @@ export function TagListPanel({ tags, negativeTags, weights, reload, setMessage, 
           </div>
         </div>
       )}
+      <div className="copy-primary">
+        <button className="primary" onClick={() => copy("prompt")} disabled={!tags.length}>
+          複製 Prompt
+        </button>
+        <button onClick={() => copy("prompt", "negative")} disabled={!negativeTags.length}>
+          複製負面 Prompt
+        </button>
+      </div>
       {analysis && analysis.conflicts.length > 0 && (
         <ul className="conflicts" aria-label="可能衝突的 Tag">
           {analysis.conflicts.map(conflict => (
@@ -433,13 +450,17 @@ export function TagListPanel({ tags, negativeTags, weights, reload, setMessage, 
           ))}
         </ul>
       )}
-      <div className="tag-items">{rows(tags, "positive")}</div>
+      <div className="tag-items">
+        {tags.length ? rows(tags, "positive") : <p className="hint">還沒有 Tag。搜尋後在候補上按「＋ 加入」。</p>}
+      </div>
       <h3 className="negative-title">
         負面 Tag <span>{negativeTags.length}</span>
       </h3>
       <div className="tag-items negative">
-        {negativeTags.length ? rows(negativeTags, "negative") : <p className="hint">從候補按「－」加入負面 Tag。</p>}
+        {negativeTags.length ? rows(negativeTags, "negative") : <p className="hint">不想出現的內容：在候補上按「－ 負面」。</p>}
       </div>
+      <details className="output-options">
+        <summary>輸出選項與 Prompt 預設</summary>
       <div className="prompt-options">
         <div className="preset-row">
           <select value={presetName} onChange={event => choosePreset(event.target.value)}>
@@ -482,6 +503,7 @@ export function TagListPanel({ tags, negativeTags, weights, reload, setMessage, 
         />
         <p className="hint">前後綴與選項會存在這個瀏覽器；按「另存」可存成預設，ComfyUI 節點也能使用。</p>
       </div>
+      </details>
       {nameEditor && (
         <form className="name-editor" onSubmit={submitNameEditor}>
           <input
@@ -543,15 +565,13 @@ export function TagListPanel({ tags, negativeTags, weights, reload, setMessage, 
         </details>
       )}
       <div className="copies">
-        <button onClick={() => copy("danbooru")}>複製 Danbooru</button>
-        <button onClick={() => copy("prompt")}>複製 Prompt</button>
-        <button onClick={() => copy("prompt", "negative")} disabled={!negativeTags.length}>
-          複製負面 Prompt
+        <button onClick={() => copy("danbooru")} disabled={!tags.length} title="以空白分隔，可貼到 Danbooru 搜尋欄">
+          複製 Danbooru
         </button>
         <button onClick={exportTextFile}>匯出 .txt</button>
-        <button onClick={() => importInput.current?.click()}>匯入並合併</button>
+        <button onClick={() => importInput.current?.click()}>匯入 .txt</button>
         <button onClick={() => imageInput.current?.click()} title="讀取 ComfyUI 或 A1111 圖片內嵌的提示詞（僅 PNG）">
-          從 PNG 圖片匯入
+          匯入 PNG 圖片
         </button>
         <input
           ref={importInput}

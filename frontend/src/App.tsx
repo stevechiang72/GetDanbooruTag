@@ -75,6 +75,9 @@ export function App() {
   const [negativeTags, setNegativeTags] = useState<string[]>([]);
   const [weights, setWeights] = useState<Record<string, number>>({});
   const [describeText, setDescribeText] = useState("");
+  const [mode, setMode] = useState<"search" | "describe">("search");
+  const [relatedBase, setRelatedBase] = useState("");
+  const [similarBase, setSimilarBase] = useState("");
   const searchSequence = useRef(0);
   const relatedSequence = useRef(0);
   const similarSequence = useRef(0);
@@ -124,8 +127,8 @@ export function App() {
     }
   }
 
-  async function search() {
-    const submittedQuery = query.trim();
+  async function search(override?: string) {
+    const submittedQuery = (override ?? query).trim();
     if (!submittedQuery) return;
     const sequence = ++searchSequence.current;
     relatedSequence.current += 1;
@@ -133,6 +136,8 @@ export function App() {
     setMessage("正在搜尋 Danbooru…");
     setSimilar([]);
     setRelated([]);
+    setSimilarBase("");
+    setRelatedBase("");
     setRelatedOrder("cosine");
     try {
       const data = await request<SearchPayload>("/api/search", {
@@ -173,6 +178,8 @@ export function App() {
     setMessage(`使用 ${settings?.inference_provider === "gemini" ? "Gemini" : "本機 Strata"} 從描述生成 Tag…`);
     setSimilar([]);
     setRelated([]);
+    setSimilarBase("");
+    setRelatedBase("");
     try {
       const data = await request<SearchPayload>("/api/describe", {
         method: "POST",
@@ -200,6 +207,7 @@ export function App() {
 
   async function generateSimilar(tag: string) {
     const sequence = ++similarSequence.current;
+    setSimilarBase(tag);
     setMessage(`使用 ${settings?.inference_provider === "gemini" ? "Gemini" : "本機 Strata"} 推測相似 Tag…`);
     try {
       const data = await request<SearchPayload>("/api/similar-tags", {
@@ -228,6 +236,7 @@ export function App() {
 
   async function loadRelated(tag: string, order = "cosine") {
     const sequence = ++relatedSequence.current;
+    setRelatedBase(tag);
     try {
       const data = await request<SearchPayload>("/api/related-tags", {
         method: "POST",
@@ -330,11 +339,25 @@ export function App() {
           </small>
         </div>
         <div className="candidate-actions">
-          <button title="加入 Tag 清單" onClick={() => addTag(item.name)}>
-            ＋
+          {tags.includes(item.name) ? (
+            <span className="added">已加入</span>
+          ) : (
+            <button className="primary" title="加入 Tag 清單（正向）" onClick={() => addTag(item.name)}>
+              ＋ 加入
+            </button>
+          )}
+          {negativeTags.includes(item.name) ? (
+            <span className="added">已列為負面</span>
+          ) : (
+            <button className="negative" title="加入負面 Tag（不想出現的內容）" onClick={() => addTag(item.name, "negative")}>
+              － 負面
+            </button>
+          )}
+          <button className="ghost" title="列出 Danbooru 上常與它一起出現的 Tag" onClick={() => loadRelated(item.name, relatedOrder)}>
+            相關
           </button>
-          <button title="加入負面 Tag 清單" onClick={() => addTag(item.name, "negative")}>
-            －
+          <button className="ghost" title="請 AI 推測語意相近的 Tag" onClick={() => generateSimilar(item.name)}>
+            相似
           </button>
         </div>
       </article>
@@ -352,25 +375,59 @@ export function App() {
           設定
         </button>
       </header>
+      <div className="modes" role="tablist" aria-label="找 Tag 的方式">
+        <button role="tab" aria-selected={mode === "search"} className={mode === "search" ? "active" : ""} onClick={() => setMode("search")}>
+          搜尋 Tag
+        </button>
+        <button role="tab" aria-selected={mode === "describe"} className={mode === "describe" ? "active" : ""} onClick={() => setMode("describe")}>
+          描述場景（AI）
+        </button>
+      </div>
       <section className="search">
-        <input
-          value={query}
-          onChange={event => setQuery(event.target.value)}
-          onKeyDown={event => event.key === "Enter" && !event.nativeEvent.isComposing && search()}
-          placeholder="例如：制服、藍色頭髮、school uniform"
-        />
-        <button onClick={search}>搜尋</button>
+        {mode === "search" ? (
+          <>
+            <input
+              value={query}
+              onChange={event => setQuery(event.target.value)}
+              onKeyDown={event => event.key === "Enter" && !event.nativeEvent.isComposing && search()}
+              placeholder="輸入一個概念：制服、藍色頭髮、school uniform"
+            />
+            <button className="primary" onClick={() => search()}>
+              搜尋
+            </button>
+          </>
+        ) : (
+          <>
+            <input
+              value={describeText}
+              maxLength={500}
+              onChange={event => setDescribeText(event.target.value)}
+              onKeyDown={event => event.key === "Enter" && !event.nativeEvent.isComposing && describeScene()}
+              placeholder="用一句話描述畫面，AI 會拆成多個 Tag：教室裡微笑的藍髮女學生"
+            />
+            <button className="primary" onClick={describeScene}>
+              生成 Tag
+            </button>
+          </>
+        )}
       </section>
-      <section className="search describe">
-        <input
-          value={describeText}
-          maxLength={500}
-          onChange={event => setDescribeText(event.target.value)}
-          onKeyDown={event => event.key === "Enter" && !event.nativeEvent.isComposing && describeScene()}
-          placeholder="或用一句話描述場景，由 AI 推測 Tag，例如：教室裡微笑的藍髮女學生"
-        />
-        <button onClick={describeScene}>從描述生成</button>
-      </section>
+      {mode === "search" && !candidates.length && (
+        <p className="examples">
+          試試：
+          {["制服", "藍色頭髮", "school uniform"].map(example => (
+            <button
+              key={example}
+              className="chip"
+              onClick={() => {
+                setQuery(example);
+                void search(example);
+              }}
+            >
+              {example}
+            </button>
+          ))}
+        </p>
+      )}
       <p className="message">{message}</p>
       <div className="layout">
         <section className="results">
@@ -379,37 +436,43 @@ export function App() {
               <h2>候補 Tag</h2>
               {candidates[0] && <button onClick={() => rememberMapping(candidates[0].name)}>記住首選對應</button>}
             </div>
-            <p>滑鼠指向中文名稱可查看一句說明；中文內容為 AI 推測，請自行確認。</p>
+            <p>{candidates.length ? "滑鼠指向中文名稱可看說明；中文內容為 AI 推測，請自行確認。" : "搜尋結果會出現在這裡，按「＋ 加入」放進右側的 Tag 清單。"}</p>
             {cards(candidates)}
           </div>
-          <div className="panel">
-            <div className="panel-title">
-              <h2>Related Tags</h2>
-              {candidates[0] && (
+          {relatedBase && (
+            <div className="panel">
+              <div className="panel-title">
+                <h2>
+                  相關 Tag <small className="base">與 {relatedBase} 常一起出現</small>
+                </h2>
                 <select
                   value={relatedOrder}
+                  title="排序方式"
                   onChange={event => {
                     setRelatedOrder(event.target.value);
-                    void loadRelated(candidates[0].name, event.target.value);
+                    void loadRelated(relatedBase, event.target.value);
                   }}
                 >
                   <option value="cosine">Cosine</option>
                   <option value="frequency">Frequency</option>
                   <option value="jaccard">Jaccard</option>
                 </select>
-              )}
+              </div>
+              <p>Danbooru 的統計關聯結果，與 AI 語意推測不同。</p>
+              {cards(related)}
             </div>
-            <p>Danbooru 的統計關聯結果，與 AI 語意推測不同。</p>
-            {cards(related)}
-          </div>
-          <div className="panel">
-            <div className="panel-title">
-              <h2>相似 Tag</h2>
-              {candidates[0] && <button onClick={() => generateSimilar(candidates[0].name)}>生成相似 Tag</button>}
+          )}
+          {similarBase && (
+            <div className="panel">
+              <div className="panel-title">
+                <h2>
+                  相似 Tag <small className="base">與 {similarBase} 語意相近</small>
+                </h2>
+              </div>
+              <p>由目前選擇的 AI 推測，並已驗證為 Danbooru 上存在的 Tag。</p>
+              {cards(similar)}
             </div>
-            <p>只在你按下生成時呼叫目前選擇的 AI 服務。</p>
-            {cards(similar)}
-          </div>
+          )}
         </section>
         <TagListPanel
           tags={tags}
