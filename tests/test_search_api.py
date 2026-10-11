@@ -38,6 +38,9 @@ class RecordingAiProvider:
     def infer_candidates(self, query: str):
         return [{"name": "school_uniform", "source": "ai_inference", "chinese_name": "學生制服"}]
 
+    def infer_scene_tags(self, text: str):
+        return []
+
     def infer_similar_tags(self, tag: str):
         return []
 

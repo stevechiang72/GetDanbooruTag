@@ -1,0 +1,579 @@
+import { useEffect, useRef, useState } from "react";
+import { readPref, request, writePref } from "./api";
+
+type Section = "positive" | "negative";
+
+type TagListInfo = { id: number; name: string; count: number };
+
+type TagLists = { lists: TagListInfo[]; active_id: number };
+
+type NameEditor = { mode: "create" | "rename" | "preset"; name: string };
+
+type TagAnalysis = {
+  name: string;
+  section: Section;
+  category: string | null;
+  post_count: number | null;
+  status: "ok" | "rare" | "unknown";
+};
+
+type Analysis = {
+  tags: TagAnalysis[];
+  conflicts: Array<{ tags: string[]; reason: string }>;
+  rare_threshold: number;
+};
+
+type PromptOptions = {
+  escapeParentheses: boolean;
+  spaces: boolean;
+  group: boolean;
+  groupWeight: string;
+  prefix: string;
+  suffix: string;
+  negativePrefix: string;
+  negativeSuffix: string;
+};
+
+type Preset = {
+  name: string;
+  options: {
+    escape_parentheses: boolean;
+    spaces: boolean;
+    group: boolean;
+    group_weight: number | null;
+    prefix: string;
+    suffix: string;
+    negative_prefix: string;
+    negative_suffix: string;
+  };
+};
+
+type ImageImport = {
+  source: "comfyui" | "a1111";
+  added: Record<Section, string[]>;
+  weights: Record<string, number>;
+  skipped: string[];
+  tags: string[];
+  negative_tags: string[];
+};
+
+type Props = {
+  tags: string[];
+  negativeTags: string[];
+  weights: Record<string, number>;
+  reload: () => Promise<void>;
+  setMessage: (message: string) => void;
+  attempt: (action: () => Promise<void>) => Promise<void>;
+};
+
+const WEIGHT_STEP = 0.1;
+const WEIGHT_MIN = 0.1;
+const WEIGHT_MAX = 2;
+
+const defaultOptions: PromptOptions = {
+  escapeParentheses: true,
+  spaces: false,
+  group: false,
+  groupWeight: "",
+  prefix: "",
+  suffix: "",
+  negativePrefix: "",
+  negativeSuffix: "",
+};
+
+function loadOptions(): PromptOptions {
+  const stored = readPref("promptOptions");
+  if (stored) {
+    try {
+      return { ...defaultOptions, ...JSON.parse(stored) };
+    } catch {
+      // 內容損毀時改用舊版設定或預設值。
+    }
+  }
+  // 舊版把每個選項分開存放。
+  const flag = (key: string, fallback: boolean) => {
+    const value = readPref(key);
+    return value === null ? fallback : value === "true";
+  };
+  return {
+    ...defaultOptions,
+    escapeParentheses: flag("escapeParentheses", true),
+    spaces: flag("promptSpaces", false),
+    group: flag("groupByCategory", false),
+    prefix: readPref("promptPrefix") ?? "",
+    suffix: readPref("promptSuffix") ?? "",
+  };
+}
+
+function parseGroupWeight(text: string): number | null {
+  const value = Number(text);
+  return text.trim() && Number.isFinite(value) && value >= WEIGHT_MIN && value <= WEIGHT_MAX ? value : null;
+}
+
+function toPresetOptions(options: PromptOptions): Preset["options"] {
+  return {
+    escape_parentheses: options.escapeParentheses,
+    spaces: options.spaces,
+    group: options.group,
+    group_weight: parseGroupWeight(options.groupWeight),
+    prefix: options.prefix,
+    suffix: options.suffix,
+    negative_prefix: options.negativePrefix,
+    negative_suffix: options.negativeSuffix,
+  };
+}
+
+function fromPresetOptions(options: Preset["options"]): PromptOptions {
+  return {
+    escapeParentheses: options.escape_parentheses,
+    spaces: options.spaces,
+    group: options.group,
+    groupWeight: options.group_weight === null ? "" : String(options.group_weight),
+    prefix: options.prefix,
+    suffix: options.suffix,
+    negativePrefix: options.negative_prefix,
+    negativeSuffix: options.negative_suffix,
+  };
+}
+
+function compactCount(count: number): string {
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
+  if (count >= 1_000) return `${(count / 1_000).toFixed(count >= 10_000 ? 0 : 1)}k`;
+  return String(count);
+}
+
+export function TagListPanel({ tags, negativeTags, weights, reload, setMessage, attempt }: Props) {
+  const [tagLists, setTagLists] = useState<TagLists | null>(null);
+  const [nameEditor, setNameEditor] = useState<NameEditor | null>(null);
+  const [mergeIds, setMergeIds] = useState<number[]>([]);
+  const [options, setOptions] = useState<PromptOptions>(loadOptions);
+  const [presets, setPresets] = useState<Preset[]>([]);
+  const [presetName, setPresetName] = useState("");
+  const [analysis, setAnalysis] = useState<Analysis | null>(null);
+  const importInput = useRef<HTMLInputElement>(null);
+  const imageInput = useRef<HTMLInputElement>(null);
+  const analysisSequence = useRef(0);
+
+  useEffect(() => {
+    request<TagLists>("/api/tag-lists").then(setTagLists).catch(() => setMessage("無法讀取 Tag 清單列表。"));
+    request<{ presets: Preset[] }>("/api/prompt-presets")
+      .then(data => setPresets(data.presets))
+      .catch(() => setMessage("無法讀取 Prompt 預設。"));
+  }, []);
+
+  useEffect(() => {
+    if (!tags.length && !negativeTags.length) {
+      analysisSequence.current += 1;
+      setAnalysis(null);
+      return;
+    }
+    const sequence = ++analysisSequence.current;
+    const timer = window.setTimeout(() => {
+      request<Analysis>("/api/tag-list/analysis")
+        .then(data => {
+          if (sequence === analysisSequence.current) setAnalysis(data);
+        })
+        .catch(() => {
+          if (sequence === analysisSequence.current) setAnalysis(null);
+        });
+    }, 500);
+    return () => window.clearTimeout(timer);
+    // 內容沒變（例如只調整權重）時不必再查一次 Danbooru，所以用內容而非陣列本身當依賴。
+  }, [tags.join("|"), negativeTags.join("|")]);
+
+  const analysisByName = new Map((analysis?.tags ?? []).map(item => [item.name, item]));
+  const activeList = tagLists?.lists.find(item => item.id === tagLists.active_id);
+
+  function changeOptions(patch: Partial<PromptOptions>) {
+    const next = { ...options, ...patch };
+    setOptions(next);
+    writePref("promptOptions", JSON.stringify(next));
+  }
+
+  function replaceSection(section: Section, nextTags: string[]) {
+    return attempt(async () => {
+      await request(section === "positive" ? "/api/tag-list" : "/api/tag-list/negative", {
+        method: "PUT",
+        body: JSON.stringify({ tags: nextTags }),
+      });
+      await reload();
+    });
+  }
+
+  function saveWeights(next: Record<string, number>) {
+    return attempt(async () => {
+      await request("/api/tag-list/weights", { method: "PUT", body: JSON.stringify({ weights: next }) });
+      await reload();
+    });
+  }
+
+  function adjustWeight(tag: string, delta: number) {
+    const current = weights[tag] ?? 1;
+    const next = Math.min(WEIGHT_MAX, Math.max(WEIGHT_MIN, Math.round((current + delta) * 10) / 10));
+    const updated = { ...weights };
+    if (next === 1) delete updated[tag];
+    else updated[tag] = next;
+    return saveWeights(updated);
+  }
+
+  function resetWeight(tag: string) {
+    const updated = { ...weights };
+    delete updated[tag];
+    return saveWeights(updated);
+  }
+
+  function copy(format: "danbooru" | "prompt", section: Section = "positive", includeIds?: number[]) {
+    return attempt(async () => {
+      const params = new URLSearchParams({ format });
+      if (format === "prompt") {
+        params.set("section", section);
+        params.set("escape_parentheses", String(options.escapeParentheses));
+        params.set("spaces", String(options.spaces));
+        params.set("group", String(options.group));
+        const groupWeight = section === "positive" ? parseGroupWeight(options.groupWeight) : null;
+        if (groupWeight !== null) params.set("group_weight", String(groupWeight));
+        params.set("prefix", section === "positive" ? options.prefix : options.negativePrefix);
+        params.set("suffix", section === "positive" ? options.suffix : options.negativeSuffix);
+      }
+      if (includeIds) params.set("include", includeIds.join(","));
+      const path = includeIds ? "/api/tag-lists/export" : "/api/tag-list/export";
+      const data = await request<{ text: string; unresolved?: string[] }>(`${path}?${params}`);
+      await navigator.clipboard.writeText(data.text);
+      const unresolved = data.unresolved?.length
+        ? `（${data.unresolved.length} 個 Tag 無法確認分類，已視為一般 Tag）`
+        : "";
+      const scope = includeIds ? `合併 ${includeIds.length} 組清單的` : "";
+      const label = format === "danbooru" ? " Danbooru" : section === "negative" ? "負面 Prompt" : " Prompt";
+      setMessage(`已複製${scope}${label} 格式。${unresolved}`);
+    });
+  }
+
+  function exportTextFile() {
+    return attempt(async () => {
+      const data = await request<{ text: string }>("/api/tag-list/export?format=danbooru");
+      const url = URL.createObjectURL(new Blob([data.text], { type: "text/plain;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "danbooru-tags.txt";
+      link.click();
+      URL.revokeObjectURL(url);
+      setMessage("已匯出 UTF-8 Tag 清單。");
+    });
+  }
+
+  function importTextFile(file?: File) {
+    if (!file) return Promise.resolve();
+    return attempt(async () => {
+      const text = await file.text();
+      await request("/api/tag-list/import", { method: "POST", body: JSON.stringify({ text, mode: "merge" }) });
+      await reload();
+      setMessage("已合併匯入 Tag 清單並去除重複。");
+    });
+  }
+
+  function importImage(file?: File) {
+    if (!file) return Promise.resolve();
+    return attempt(async () => {
+      const data = await request<ImageImport>("/api/tag-list/import-image", {
+        method: "POST",
+        headers: { "Content-Type": "image/png" },
+        body: await file.arrayBuffer(),
+      });
+      await reload();
+      const skipped = data.skipped.length
+        ? `，略過 ${data.skipped.length} 個查不到的詞（${data.skipped.slice(0, 5).join("、")}${data.skipped.length > 5 ? "…" : ""}）`
+        : "";
+      setMessage(
+        `已從${data.source === "comfyui" ? " ComfyUI" : " A1111"} 圖片匯入：正向 +${data.added.positive.length}、負面 +${data.added.negative.length}${skipped}。`,
+      );
+    });
+  }
+
+  function switchList(listId: number) {
+    return attempt(async () => {
+      setTagLists(await request<TagLists>(`/api/tag-lists/${listId}/activate`, { method: "POST" }));
+      await reload();
+      setNameEditor(null);
+    });
+  }
+
+  function submitNameEditor(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!nameEditor || !tagLists) return Promise.resolve();
+    const name = nameEditor.name.trim();
+    if (nameEditor.mode === "preset") {
+      return attempt(async () => {
+        const data = await request<{ presets: Preset[] }>(`/api/prompt-presets/${encodeURIComponent(name)}`, {
+          method: "PUT",
+          body: JSON.stringify(toPresetOptions(options)),
+        });
+        setPresets(data.presets);
+        setPresetName(name);
+        setNameEditor(null);
+        setMessage(`已儲存 Prompt 預設「${name}」。`);
+      });
+    }
+    const creating = nameEditor.mode === "create";
+    return attempt(async () => {
+      const lists = await request<TagLists>(creating ? "/api/tag-lists" : `/api/tag-lists/${tagLists.active_id}`, {
+        method: creating ? "POST" : "PUT",
+        body: JSON.stringify({ name }),
+      });
+      setTagLists(lists);
+      setNameEditor(null);
+      if (creating) await reload();
+      setMessage(creating ? `已建立並切換到「${name}」。` : `已改名為「${name}」。`);
+    });
+  }
+
+  function deleteActiveList() {
+    if (!tagLists) return Promise.resolve();
+    if (tags.length && !window.confirm(`刪除「${activeList?.name}」及其 ${tags.length} 個 Tag？此動作無法復原。`)) {
+      return Promise.resolve();
+    }
+    return attempt(async () => {
+      const lists = await request<TagLists>(`/api/tag-lists/${tagLists.active_id}`, { method: "DELETE" });
+      setTagLists(lists);
+      await reload();
+      setNameEditor(null);
+      setMergeIds(ids => ids.filter(id => lists.lists.some(item => item.id === id)));
+      setMessage(`已刪除「${activeList?.name}」。`);
+    });
+  }
+
+  function choosePreset(name: string) {
+    setPresetName(name);
+    const preset = presets.find(item => item.name === name);
+    if (preset) changeOptions(fromPresetOptions(preset.options));
+  }
+
+  function deletePreset() {
+    if (!presetName) return Promise.resolve();
+    return attempt(async () => {
+      const data = await request<{ presets: Preset[] }>(`/api/prompt-presets/${encodeURIComponent(presetName)}`, {
+        method: "DELETE",
+      });
+      setPresets(data.presets);
+      setMessage(`已刪除 Prompt 預設「${presetName}」。`);
+      setPresetName("");
+    });
+  }
+
+  const rows = (items: string[], section: Section) =>
+    items.map(tag => {
+      const info = analysisByName.get(tag);
+      const weight = weights[tag];
+      const tooltip =
+        info?.status === "unknown"
+          ? "查無此 Tag：可能已棄用、沒有貼文，或暫時無法連線 Danbooru。"
+          : info?.status === "rare"
+            ? `貼文數少於 ${analysis?.rare_threshold}，Danbooru 系模型可能不認得。`
+            : undefined;
+      return (
+        <div key={tag} className={info && info.status !== "ok" ? `tag-row ${info.status}` : "tag-row"} title={tooltip}>
+          <code>{tag}</code>
+          <span className="tag-meta">
+            {info?.status === "unknown" && <em>查無</em>}
+            {info?.status === "rare" && <em>冷門</em>}
+            {info && info.post_count !== null && <small>{compactCount(info.post_count)}</small>}
+          </span>
+          <span className="weight">
+            <button title="降低權重" onClick={() => adjustWeight(tag, -WEIGHT_STEP)}>
+              −
+            </button>
+            <b title="點一下還原為 1" className={weight ? "set" : ""} onClick={() => weight && resetWeight(tag)}>
+              {weight ?? 1}
+            </b>
+            <button title="提高權重" onClick={() => adjustWeight(tag, WEIGHT_STEP)}>
+              ＋
+            </button>
+          </span>
+          <button onClick={() => replaceSection(section, items.filter(item => item !== tag))}>×</button>
+        </div>
+      );
+    });
+
+  const optionCheckbox = (key: "escapeParentheses" | "spaces" | "group", label: string) => (
+    <label>
+      <input type="checkbox" checked={options[key]} onChange={event => changeOptions({ [key]: event.target.checked })} />
+      {label}
+    </label>
+  );
+
+  return (
+    <aside className="taglist">
+      <h2>
+        Tag 清單 <span>{tags.length}</span>
+      </h2>
+      {tagLists && (
+        <div className="list-switcher">
+          <select value={tagLists.active_id} onChange={event => switchList(Number(event.target.value))}>
+            {tagLists.lists.map(item => (
+              <option key={item.id} value={item.id}>
+                {item.name} ({item.id === tagLists.active_id ? tags.length : item.count})
+              </option>
+            ))}
+          </select>
+          <div className="list-actions">
+            <button onClick={() => setNameEditor({ mode: "create", name: "" })}>新增</button>
+            <button onClick={() => setNameEditor({ mode: "rename", name: activeList?.name ?? "" })}>改名</button>
+            <button onClick={deleteActiveList} disabled={tagLists.lists.length < 2}>
+              刪除
+            </button>
+          </div>
+        </div>
+      )}
+      {analysis && analysis.conflicts.length > 0 && (
+        <ul className="conflicts" aria-label="可能衝突的 Tag">
+          {analysis.conflicts.map(conflict => (
+            <li key={conflict.tags.join("|")}>
+              <code>{conflict.tags.join(" + ")}</code>
+              {conflict.reason}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="tag-items">{rows(tags, "positive")}</div>
+      <h3 className="negative-title">
+        負面 Tag <span>{negativeTags.length}</span>
+      </h3>
+      <div className="tag-items negative">
+        {negativeTags.length ? rows(negativeTags, "negative") : <p className="hint">從候補按「－」加入負面 Tag。</p>}
+      </div>
+      <div className="prompt-options">
+        <div className="preset-row">
+          <select value={presetName} onChange={event => choosePreset(event.target.value)}>
+            <option value="">Prompt 預設…</option>
+            {presets.map(preset => (
+              <option key={preset.name} value={preset.name}>
+                {preset.name}
+              </option>
+            ))}
+          </select>
+          <button onClick={() => setNameEditor({ mode: "preset", name: presetName })}>另存</button>
+          <button onClick={deletePreset} disabled={!presetName}>
+            刪除
+          </button>
+        </div>
+        {optionCheckbox("escapeParentheses", "跳脫括號 \\( \\)（ComfyUI / A1111）")}
+        {optionCheckbox("spaces", "底線轉空格")}
+        {optionCheckbox("group", "依分類排序（人數→角色→作品→畫師→一般→meta）")}
+        <input
+          value={options.groupWeight}
+          inputMode="decimal"
+          placeholder="整組權重（0.1–2，留空不套用）"
+          onChange={event => changeOptions({ groupWeight: event.target.value })}
+        />
+        <input
+          value={options.prefix}
+          placeholder="前綴，例如 masterpiece, best quality"
+          onChange={event => changeOptions({ prefix: event.target.value })}
+        />
+        <input value={options.suffix} placeholder="後綴" onChange={event => changeOptions({ suffix: event.target.value })} />
+        <input
+          value={options.negativePrefix}
+          placeholder="負面前綴，例如 lowres, bad anatomy"
+          onChange={event => changeOptions({ negativePrefix: event.target.value })}
+        />
+        <input
+          value={options.negativeSuffix}
+          placeholder="負面後綴"
+          onChange={event => changeOptions({ negativeSuffix: event.target.value })}
+        />
+        <p className="hint">前後綴與選項會存在這個瀏覽器；按「另存」可存成預設，ComfyUI 節點也能使用。</p>
+      </div>
+      {nameEditor && (
+        <form className="name-editor" onSubmit={submitNameEditor}>
+          <input
+            autoFocus
+            value={nameEditor.name}
+            maxLength={60}
+            placeholder={
+              nameEditor.mode === "create" ? "新清單名稱，例如：角色 A" : nameEditor.mode === "preset" ? "預設名稱，例如：ComfyUI" : "清單名稱"
+            }
+            onChange={event => setNameEditor({ ...nameEditor, name: event.target.value })}
+          />
+          <button type="submit" disabled={!nameEditor.name.trim()}>
+            確定
+          </button>
+          <button type="button" onClick={() => setNameEditor(null)}>
+            取消
+          </button>
+        </form>
+      )}
+      {tagLists && tagLists.lists.length > 1 && (
+        <details className="merge-copy">
+          <summary>合併複製多組清單</summary>
+          {tagLists.lists.map(item => (
+            <label key={item.id}>
+              <input
+                type="checkbox"
+                checked={mergeIds.includes(item.id)}
+                onChange={event =>
+                  setMergeIds(ids => (event.target.checked ? [...ids, item.id] : ids.filter(id => id !== item.id)))
+                }
+              />
+              {item.name} ({item.id === tagLists.active_id ? tags.length : item.count})
+            </label>
+          ))}
+          <button
+            disabled={!mergeIds.length}
+            onClick={() =>
+              copy(
+                "prompt",
+                "positive",
+                tagLists.lists.map(item => item.id).filter(id => mergeIds.includes(id)),
+              )
+            }
+          >
+            複製合併 Prompt
+          </button>
+          <button
+            disabled={!mergeIds.length}
+            onClick={() =>
+              copy(
+                "prompt",
+                "negative",
+                tagLists.lists.map(item => item.id).filter(id => mergeIds.includes(id)),
+              )
+            }
+          >
+            複製合併負面 Prompt
+          </button>
+        </details>
+      )}
+      <div className="copies">
+        <button onClick={() => copy("danbooru")}>複製 Danbooru</button>
+        <button onClick={() => copy("prompt")}>複製 Prompt</button>
+        <button onClick={() => copy("prompt", "negative")} disabled={!negativeTags.length}>
+          複製負面 Prompt
+        </button>
+        <button onClick={exportTextFile}>匯出 .txt</button>
+        <button onClick={() => importInput.current?.click()}>匯入並合併</button>
+        <button onClick={() => imageInput.current?.click()} title="讀取 ComfyUI 或 A1111 圖片內嵌的提示詞（僅 PNG）">
+          從 PNG 圖片匯入
+        </button>
+        <input
+          ref={importInput}
+          type="file"
+          accept=".txt,text/plain"
+          hidden
+          onChange={event => {
+            void importTextFile(event.target.files?.[0]);
+            event.target.value = "";
+          }}
+        />
+        <input
+          ref={imageInput}
+          type="file"
+          accept="image/png"
+          hidden
+          onChange={event => {
+            void importImage(event.target.files?.[0]);
+            event.target.value = "";
+          }}
+        />
+      </div>
+    </aside>
+  );
+}

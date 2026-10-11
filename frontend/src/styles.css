@@ -2,3 +2,29 @@
 
 .prompt-options{display:grid;gap:.25rem;margin:.5rem 0;font-size:.85rem}.prompt-options label{display:flex;align-items:center;gap:.4rem}.prompt-options input{width:auto;margin:0}
 .prompt-options input[type=text],.prompt-options input:not([type]){width:100%;box-sizing:border-box}
+.list-switcher{display:grid;gap:.4rem;margin:.5rem 0}.list-switcher select{width:100%}.list-actions{display:flex;gap:.4rem}.list-actions button{flex:1}.list-switcher form{display:flex;gap:.4rem}.list-switcher form input{flex:1;min-width:0}.merge-copy{margin:.5rem 0;font-size:.85rem}.merge-copy label{display:flex;align-items:center;gap:.4rem;margin:.2rem 0}.merge-copy input{width:auto;margin:0}.merge-copy button{margin-top:.4rem;width:100%}
+button:disabled{opacity:.45;cursor:not-allowed}
+.describe{margin-top:.5rem}
+.candidate-actions{display:flex;gap:.35rem}
+.tag-items .tag-row{align-items:center;gap:.4rem}
+.tag-row code{flex:1;min-width:0;overflow-wrap:anywhere}
+.tag-row.unknown{outline:1px solid #b9575f}
+.tag-row.rare{outline:1px solid #b99a57}
+.tag-meta{display:flex;gap:.3rem;align-items:center;color:#8e9bb1}
+.tag-meta em{font-style:normal;font-size:.7rem;padding:0 .3rem;border-radius:4px;background:#3a3020;color:#e6c37a}
+.tag-row.unknown .tag-meta em{background:#3b2326;color:#f0959c}
+.weight{display:flex;align-items:center;gap:.1rem}
+.weight b{min-width:1.8rem;text-align:center;font-weight:400;font-size:.8rem;color:#8e9bb1}
+.weight b.set{color:#ffd479;cursor:pointer;font-weight:600}
+.tag-items .weight button{font-size:1rem;line-height:1}
+.conflicts{margin:.6rem 0;padding:.5rem .7rem;list-style:none;border:1px solid #b99a57;border-radius:8px;background:#241f14;font-size:.8rem}
+.conflicts li{margin:.25rem 0}
+.conflicts code{display:block;color:#ffd479}
+.negative-title{margin:.8rem 0 0;font-size:.95rem}
+.negative-title span{color:#9aa6bb;font-size:.8rem}
+.tag-items.negative{margin:.4rem 0 1rem;min-height:2rem}
+.hint{color:#8e9bb1;font-size:.8rem;margin:.3rem 0}
+.preset-row{display:flex;gap:.4rem}
+.preset-row select{flex:1;min-width:0}
+.name-editor{display:flex;gap:.4rem;margin:.5rem 0}
+.name-editor input{flex:1;min-width:0}

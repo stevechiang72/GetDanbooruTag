@@ -18,6 +18,9 @@ class NoopAiProvider:
     def infer_candidates(self, query: str):
         return []
 
+    def infer_scene_tags(self, text: str):
+        return []
+
     def infer_similar_tags(self, tag: str):
         return []
 

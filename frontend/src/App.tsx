@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { request } from "./api";
+import { TagListPanel } from "./TagListPanel";
 
 type Candidate = {
   name: string;
@@ -60,45 +62,6 @@ function mergeLocalizations(items: Candidate[], localized: LocalizationsPayload[
   });
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch(path, { headers: { "Content-Type": "application/json" }, ...init });
-  } catch {
-    throw new Error("無法連線至本機服務，請確認程式仍在執行。");
-  }
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    throw new Error(typeof body.detail === "string" ? body.detail : "操作失敗");
-  }
-  return response.json() as Promise<T>;
-}
-
-function readPref(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function writePref(key: string, value: string) {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // 無法保存偏好時仍可使用目前的選擇。
-  }
-}
-
-function readPromptOption(key: string, fallback: boolean): boolean {
-  const stored = readPref(key);
-  return stored === null ? fallback : stored === "true";
-}
-
-function writePromptOption(key: string, value: boolean) {
-  writePref(key, String(value));
-}
-
 export function App() {
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<Candidate[]>([]);
@@ -109,19 +72,16 @@ export function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [message, setMessage] = useState("輸入中文或英文概念，開始找 Tag。");
   const [showSettings, setShowSettings] = useState(false);
-  const [escapeParentheses, setEscapeParentheses] = useState(() => readPromptOption("escapeParentheses", true));
-  const [promptSpaces, setPromptSpaces] = useState(() => readPromptOption("promptSpaces", false));
-  const [groupByCategory, setGroupByCategory] = useState(() => readPromptOption("groupByCategory", false));
-  const [promptPrefix, setPromptPrefix] = useState(() => readPref("promptPrefix") ?? "");
-  const [promptSuffix, setPromptSuffix] = useState(() => readPref("promptSuffix") ?? "");
-  const importInput = useRef<HTMLInputElement>(null);
+  const [negativeTags, setNegativeTags] = useState<string[]>([]);
+  const [weights, setWeights] = useState<Record<string, number>>({});
+  const [describeText, setDescribeText] = useState("");
   const searchSequence = useRef(0);
   const relatedSequence = useRef(0);
   const similarSequence = useRef(0);
   const localizationQueue = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
-    request<{ tags: string[] }>("/api/tag-list").then(data => setTags(data.tags)).catch(() => setMessage("無法讀取 Tag 清單。"));
+    reloadActiveList().catch(() => setMessage("無法讀取 Tag 清單。"));
     request<Settings>("/api/settings").then(setSettings).catch(() => setMessage("無法讀取設定。"));
   }, []);
 
@@ -204,6 +164,40 @@ export function App() {
     }
   }
 
+  async function describeScene() {
+    const text = describeText.trim();
+    if (!text) return;
+    const sequence = ++searchSequence.current;
+    relatedSequence.current += 1;
+    similarSequence.current += 1;
+    setMessage(`使用 ${settings?.inference_provider === "gemini" ? "Gemini" : "本機 Strata"} 從描述生成 Tag…`);
+    setSimilar([]);
+    setRelated([]);
+    try {
+      const data = await request<SearchPayload>("/api/describe", {
+        method: "POST",
+        body: JSON.stringify({ text }),
+      });
+      if (sequence !== searchSequence.current) return;
+      setCandidates(data.candidates);
+      if (!data.candidates.length) {
+        setMessage("AI 沒有產生可驗證的 Tag；可以換個說法再試。");
+        return;
+      }
+      const done = `已產生 ${data.candidates.length} 個 AI 推測的候補（皆為 Danbooru 上存在的 Tag）。請確認後再加入。`;
+      if (data.localization_pending.length) {
+        setMessage(`${done} 正在補上中文資料…`);
+        void fillMissingChinese(data.localization_pending, setCandidates, () => sequence === searchSequence.current, done);
+      } else {
+        setMessage(done);
+      }
+    } catch (error) {
+      if (sequence === searchSequence.current) {
+        setMessage(error instanceof Error ? error.message : "AI 服務失敗");
+      }
+    }
+  }
+
   async function generateSimilar(tag: string) {
     const sequence = ++similarSequence.current;
     setMessage(`使用 ${settings?.inference_provider === "gemini" ? "Gemini" : "本機 Ollama"} 推測相似 Tag…`);
@@ -263,63 +257,26 @@ export function App() {
     });
   }
 
-  function replaceTags(nextTags: string[]) {
+  async function reloadActiveList() {
+    const [positive, negative, weighted] = await Promise.all([
+      request<{ tags: string[] }>("/api/tag-list"),
+      request<{ tags: string[] }>("/api/tag-list/negative"),
+      request<{ weights: Record<string, number> }>("/api/tag-list/weights"),
+    ]);
+    setTags(positive.tags);
+    setNegativeTags(negative.tags);
+    setWeights(weighted.weights);
+  }
+
+  function addTag(tag: string, section: "positive" | "negative" = "positive") {
+    const current = section === "positive" ? tags : negativeTags;
+    if (current.includes(tag)) return Promise.resolve();
     return attempt(async () => {
-      const data = await request<{ tags: string[] }>("/api/tag-list", {
+      await request(section === "positive" ? "/api/tag-list" : "/api/tag-list/negative", {
         method: "PUT",
-        body: JSON.stringify({ tags: nextTags }),
+        body: JSON.stringify({ tags: [...current, tag] }),
       });
-      setTags(data.tags);
-    });
-  }
-
-  function addTag(tag: string) {
-    if (tags.includes(tag)) return Promise.resolve();
-    return replaceTags([...tags, tag]);
-  }
-
-  function copy(format: "danbooru" | "prompt") {
-    return attempt(async () => {
-      const params = new URLSearchParams({ format });
-      if (format === "prompt") {
-        params.set("escape_parentheses", String(escapeParentheses));
-        params.set("spaces", String(promptSpaces));
-        params.set("group", String(groupByCategory));
-        params.set("prefix", promptPrefix);
-        params.set("suffix", promptSuffix);
-      }
-      const data = await request<{ text: string; unresolved?: string[] }>(`/api/tag-list/export?${params}`);
-      await navigator.clipboard.writeText(data.text);
-      const unresolved = data.unresolved?.length
-        ? `（${data.unresolved.length} 個 Tag 無法確認分類，已視為一般 Tag）`
-        : "";
-      setMessage(`已複製${format === "danbooru" ? " Danbooru" : " Prompt"} 格式。${unresolved}`);
-    });
-  }
-
-  function exportTextFile() {
-    return attempt(async () => {
-      const data = await request<{ text: string }>("/api/tag-list/export?format=danbooru");
-      const url = URL.createObjectURL(new Blob([data.text], { type: "text/plain;charset=utf-8" }));
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = "danbooru-tags.txt";
-      link.click();
-      URL.revokeObjectURL(url);
-      setMessage("已匯出 UTF-8 Tag 清單。");
-    });
-  }
-
-  function importTextFile(file?: File) {
-    if (!file) return Promise.resolve();
-    return attempt(async () => {
-      const text = await file.text();
-      const data = await request<{ tags: string[] }>("/api/tag-list/import", {
-        method: "POST",
-        body: JSON.stringify({ text, mode: "merge" }),
-      });
-      setTags(data.tags);
-      setMessage("已合併匯入 Tag 清單並去除重複。");
+      await reloadActiveList();
     });
   }
 
@@ -372,9 +329,14 @@ export function App() {
             {item.post_count ? ` · ${item.post_count.toLocaleString()} posts` : ""}
           </small>
         </div>
-        <button title="加入 Tag 清單" onClick={() => addTag(item.name)}>
-          ＋
-        </button>
+        <div className="candidate-actions">
+          <button title="加入 Tag 清單" onClick={() => addTag(item.name)}>
+            ＋
+          </button>
+          <button title="加入負面 Tag 清單" onClick={() => addTag(item.name, "negative")}>
+            －
+          </button>
+        </div>
       </article>
     ));
 
@@ -398,6 +360,16 @@ export function App() {
           placeholder="例如：制服、藍色頭髮、school uniform"
         />
         <button onClick={search}>搜尋</button>
+      </section>
+      <section className="search describe">
+        <input
+          value={describeText}
+          maxLength={500}
+          onChange={event => setDescribeText(event.target.value)}
+          onKeyDown={event => event.key === "Enter" && !event.nativeEvent.isComposing && describeScene()}
+          placeholder="或用一句話描述場景，由 AI 推測 Tag，例如：教室裡微笑的藍髮女學生"
+        />
+        <button onClick={describeScene}>從描述生成</button>
       </section>
       <p className="message">{message}</p>
       <div className="layout">
@@ -439,83 +411,14 @@ export function App() {
             {cards(similar)}
           </div>
         </section>
-        <aside className="taglist">
-          <h2>
-            Tag 清單 <span>{tags.length}</span>
-          </h2>
-          <div className="tag-items">
-            {tags.map((tag, index) => (
-              <div key={tag}>
-                <code>{tag}</code>
-                <button onClick={() => replaceTags(tags.filter((_, i) => i !== index))}>×</button>
-              </div>
-            ))}
-          </div>
-          <div className="prompt-options">
-            <label>
-              <input
-                type="checkbox"
-                checked={escapeParentheses}
-                onChange={event => {
-                  setEscapeParentheses(event.target.checked);
-                  writePromptOption("escapeParentheses", event.target.checked);
-                }}
-              />
-              跳脫括號 \( \)（ComfyUI / A1111）
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={promptSpaces}
-                onChange={event => {
-                  setPromptSpaces(event.target.checked);
-                  writePromptOption("promptSpaces", event.target.checked);
-                }}
-              />
-              底線轉空格
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={groupByCategory}
-                onChange={event => {
-                  setGroupByCategory(event.target.checked);
-                  writePromptOption("groupByCategory", event.target.checked);
-                }}
-              />
-              依分類排序（人數→角色→作品→畫師→一般→meta）
-            </label>
-            <input
-              value={promptPrefix}
-              placeholder="前綴，例如 masterpiece, best quality"
-              onChange={event => {
-                setPromptPrefix(event.target.value);
-                writePref("promptPrefix", event.target.value);
-              }}
-            />
-            <input
-              value={promptSuffix}
-              placeholder="後綴"
-              onChange={event => {
-                setPromptSuffix(event.target.value);
-                writePref("promptSuffix", event.target.value);
-              }}
-            />
-          </div>
-          <div className="copies">
-            <button onClick={() => copy("danbooru")}>複製 Danbooru</button>
-            <button onClick={() => copy("prompt")}>複製 Prompt</button>
-            <button onClick={exportTextFile}>匯出 .txt</button>
-            <button onClick={() => importInput.current?.click()}>匯入並合併</button>
-            <input
-              ref={importInput}
-              type="file"
-              accept=".txt,text/plain"
-              hidden
-              onChange={event => importTextFile(event.target.files?.[0])}
-            />
-          </div>
-        </aside>
+        <TagListPanel
+          tags={tags}
+          negativeTags={negativeTags}
+          weights={weights}
+          reload={reloadActiveList}
+          setMessage={setMessage}
+          attempt={attempt}
+        />
       </div>
       {showSettings && settings && (
         <div className="modal">

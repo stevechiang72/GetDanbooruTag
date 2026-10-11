@@ -11,6 +11,10 @@ from typing import Any
 import httpx
 import keyring
 
+# Same value as DEFAULT_TAG_LIST_NAME in main.py; importing it here would be circular.
+DEFAULT_TAG_LIST_NAME = "預設"
+SCENE_TAG_LIMIT = 30
+
 
 def application_data_dir() -> Path:
     root = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
@@ -39,7 +43,24 @@ class SqliteStore:
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                -- Legacy single list; only read once to seed the default list in tag_lists.
                 CREATE TABLE IF NOT EXISTS tag_list (position INTEGER PRIMARY KEY, tag TEXT NOT NULL UNIQUE);
+                CREATE TABLE IF NOT EXISTS tag_lists (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    is_active INTEGER NOT NULL DEFAULT 0
+                );
+                -- One position sequence per list; section is 'positive' or 'negative'. A tag lives in one section.
+                CREATE TABLE IF NOT EXISTS tag_list_items (
+                    list_id INTEGER NOT NULL,
+                    position INTEGER NOT NULL,
+                    tag TEXT NOT NULL,
+                    section TEXT NOT NULL DEFAULT 'positive',
+                    weight REAL NOT NULL DEFAULT 1,
+                    PRIMARY KEY (list_id, position),
+                    UNIQUE (list_id, tag)
+                );
+                CREATE TABLE IF NOT EXISTS prompt_presets (name TEXT PRIMARY KEY, options TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS local_mapping (
                     chinese_query TEXT PRIMARY KEY, tag TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
@@ -54,6 +75,20 @@ class SqliteStore:
                 );
                 """
             )
+            item_columns = {row["name"] for row in connection.execute("PRAGMA table_info(tag_list_items)")}
+            if "section" not in item_columns:
+                connection.execute("ALTER TABLE tag_list_items ADD COLUMN section TEXT NOT NULL DEFAULT 'positive'")
+            if "weight" not in item_columns:
+                connection.execute("ALTER TABLE tag_list_items ADD COLUMN weight REAL NOT NULL DEFAULT 1")
+            if connection.execute("SELECT 1 FROM tag_lists LIMIT 1").fetchone() is None:
+                default_id = connection.execute(
+                    "INSERT INTO tag_lists(name, is_active) VALUES (?, 1)", (DEFAULT_TAG_LIST_NAME,)
+                ).lastrowid
+                connection.execute(
+                    "INSERT INTO tag_list_items(list_id, position, tag) "
+                    "SELECT ?, position, tag FROM tag_list ORDER BY position",
+                    (default_id,),
+                )
             legacy_table = connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tag_localization'"
             ).fetchone()
@@ -88,17 +123,118 @@ class SqliteStore:
             )
         return self.get()
 
-    def get_tags(self) -> list[str]:
+    @staticmethod
+    def _active_list_id(connection: sqlite3.Connection) -> int:
+        return connection.execute("SELECT id FROM tag_lists WHERE is_active = 1").fetchone()["id"]
+
+    def get_tags(self, section: str = "positive") -> list[str]:
         with self._connect() as connection:
-            rows = connection.execute("SELECT tag FROM tag_list ORDER BY position").fetchall()
+            return self._tags_of(connection, self._active_list_id(connection), section)
+
+    @staticmethod
+    def _tags_of(connection: sqlite3.Connection, list_id: int, section: str = "positive") -> list[str]:
+        rows = connection.execute(
+            "SELECT tag FROM tag_list_items WHERE list_id = ? AND section = ? ORDER BY position",
+            (list_id, section),
+        ).fetchall()
         return [row["tag"] for row in rows]
 
-    def replace_tags(self, tags: list[str]) -> list[str]:
+    def replace_tags(self, tags: list[str], section: str = "positive") -> list[str]:
         clean = list(dict.fromkeys(tag.strip() for tag in tags if tag.strip()))
+        other_section = "negative" if section == "positive" else "positive"
         with self._connect() as connection:
-            connection.execute("DELETE FROM tag_list")
-            connection.executemany("INSERT INTO tag_list(position, tag) VALUES (?, ?)", enumerate(clean))
+            list_id = self._active_list_id(connection)
+            weights = {
+                row["tag"]: row["weight"]
+                for row in connection.execute("SELECT tag, weight FROM tag_list_items WHERE list_id = ?", (list_id,))
+            }
+            other = [tag for tag in self._tags_of(connection, list_id, other_section) if tag not in clean]
+            positives = clean if section == "positive" else other
+            negatives = clean if section == "negative" else other
+            entries = [(tag, "positive") for tag in positives] + [(tag, "negative") for tag in negatives]
+            connection.execute("DELETE FROM tag_list_items WHERE list_id = ?", (list_id,))
+            connection.executemany(
+                "INSERT INTO tag_list_items(list_id, position, tag, section, weight) VALUES (?, ?, ?, ?, ?)",
+                [
+                    (list_id, position, tag, entry_section, weights.get(tag, 1.0))
+                    for position, (tag, entry_section) in enumerate(entries)
+                ],
+            )
         return clean
+
+    def get_weights(self) -> dict[str, float]:
+        return self.get_weights_of(self.get_active_id())
+
+    def get_weights_of(self, list_id: int) -> dict[str, float]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT tag, weight FROM tag_list_items WHERE list_id = ? AND weight != 1 ORDER BY position",
+                (list_id,),
+            ).fetchall()
+        return {row["tag"]: row["weight"] for row in rows}
+
+    def set_weights(self, weights: dict[str, float]) -> None:
+        with self._connect() as connection:
+            list_id = self._active_list_id(connection)
+            connection.execute("UPDATE tag_list_items SET weight = 1 WHERE list_id = ?", (list_id,))
+            connection.executemany(
+                "UPDATE tag_list_items SET weight = ? WHERE list_id = ? AND tag = ?",
+                [(weight, list_id, tag) for tag, weight in weights.items() if weight != 1.0],
+            )
+
+    def list_lists(self) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT l.id, l.name, COUNT(i.tag) AS count FROM tag_lists l "
+                "LEFT JOIN tag_list_items i ON i.list_id = l.id AND i.section = 'positive' "
+                "GROUP BY l.id ORDER BY l.id"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_active_id(self) -> int:
+        with self._connect() as connection:
+            return self._active_list_id(connection)
+
+    def get_tags_of(self, list_id: int, section: str = "positive") -> list[str]:
+        with self._connect() as connection:
+            return self._tags_of(connection, list_id, section)
+
+    def list_presets(self) -> dict[str, dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute("SELECT name, options FROM prompt_presets ORDER BY name").fetchall()
+        return {row["name"]: json.loads(row["options"]) for row in rows}
+
+    def save_preset(self, name: str, options: dict[str, Any]) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                "INSERT INTO prompt_presets(name, options) VALUES (?, ?) "
+                "ON CONFLICT(name) DO UPDATE SET options=excluded.options",
+                (name, json.dumps(options, ensure_ascii=False)),
+            )
+
+    def delete_preset(self, name: str) -> None:
+        with self._connect() as connection:
+            connection.execute("DELETE FROM prompt_presets WHERE name = ?", (name,))
+
+    def create_list(self, name: str) -> int:
+        with self._connect() as connection:
+            connection.execute("UPDATE tag_lists SET is_active = 0")
+            return connection.execute("INSERT INTO tag_lists(name, is_active) VALUES (?, 1)", (name,)).lastrowid
+
+    def rename_list(self, list_id: int, name: str) -> None:
+        with self._connect() as connection:
+            connection.execute("UPDATE tag_lists SET name = ? WHERE id = ?", (name, list_id))
+
+    def delete_list(self, list_id: int) -> None:
+        with self._connect() as connection:
+            connection.execute("DELETE FROM tag_list_items WHERE list_id = ?", (list_id,))
+            connection.execute("DELETE FROM tag_lists WHERE id = ?", (list_id,))
+            if connection.execute("SELECT 1 FROM tag_lists WHERE is_active = 1").fetchone() is None:
+                connection.execute("UPDATE tag_lists SET is_active = 1 WHERE id = (SELECT MIN(id) FROM tag_lists)")
+
+    def set_active(self, list_id: int) -> None:
+        with self._connect() as connection:
+            connection.execute("UPDATE tag_lists SET is_active = (id = ?)", (list_id,))
 
     def get_mapping(self, query: str) -> str | None:
         with self._connect() as connection:
@@ -165,11 +301,6 @@ class SqliteStore:
                 rows,
             )
 
-    def export_backup(self) -> dict[str, Any]:
-        with self._connect() as connection:
-            mappings = connection.execute("SELECT chinese_query, tag FROM local_mapping ORDER BY chinese_query").fetchall()
-        return {"version": 1, "settings": self.get(), "tag_list": self.get_tags(), "local_mappings": [dict(row) for row in mappings]}
-
     def get_categories(self, tags: list[str]) -> dict[str, str]:
         if not tags:
             return {}
@@ -189,6 +320,29 @@ class SqliteStore:
                 "ON CONFLICT(tag) DO UPDATE SET category=excluded.category",
                 categories.items(),
             )
+
+    def export_backup(self) -> dict[str, Any]:
+        with self._connect() as connection:
+            mappings = connection.execute("SELECT chinese_query, tag FROM local_mapping ORDER BY chinese_query").fetchall()
+        with self._connect() as connection:
+            tag_lists = [
+                {
+                    "name": row["name"],
+                    "tags": self._tags_of(connection, row["id"]),
+                    "negative_tags": self._tags_of(connection, row["id"], "negative"),
+                    "weights": self.get_weights_of(row["id"]),
+                    "active": bool(row["is_active"]),
+                }
+                for row in connection.execute("SELECT id, name, is_active FROM tag_lists ORDER BY id").fetchall()
+            ]
+        return {
+            "version": 1,
+            "settings": self.get(),
+            "tag_list": self.get_tags(),
+            "tag_lists": tag_lists,
+            "prompt_presets": [{"name": name, "options": options} for name, options in self.list_presets().items()],
+            "local_mappings": [dict(row) for row in mappings],
+        }
 
 
 class WindowsCredentialStore:
@@ -317,6 +471,14 @@ class ConfiguredAiProvider:
     def infer_similar_tags(self, tag: str) -> list[dict[str, Any]]:
         return self._request(tag, "列出語意相近、可能存在的 Danbooru 英文標籤")
 
+    def infer_scene_tags(self, text: str) -> list[dict[str, Any]]:
+        return self._request(
+            text,
+            "將這段場景描述拆解成多個可能存在的 Danbooru 英文標籤，涵蓋人數、角色特徵、服裝、動作、表情、背景與構圖",
+            limit=SCENE_TAG_LIMIT,
+            names_only=True,
+        )
+
     def localize_tags(self, tags: list[str]) -> list[dict[str, Any]]:
         clean = [tag.strip() for tag in tags if isinstance(tag, str) and tag.strip()][:5]
         if not clean:
@@ -357,11 +519,16 @@ class ConfiguredAiProvider:
         localized.sort(key=lambda item: clean.index(item["name"]))
         return localized
 
-    def _request(self, value: str, task: str) -> list[dict[str, Any]]:
+    def _request(self, value: str, task: str, limit: int = 10, names_only: bool = False) -> list[dict[str, Any]]:
+        shape = (
+            '{"tags":[{"name":"english_tag"}]}'
+            if names_only
+            else '{"tags":[{"name":"english_tag","chinese_name":"簡短中文","description":"一句中文說明"}]}'
+        )
         prompt = (
             f"{task}。輸入：{value!r}。只回傳 JSON 物件，格式為 "
-            '{"tags":[{"name":"english_tag","chinese_name":"簡短中文","description":"一句中文說明"}]}。'
-            "最多 10 筆；不要臆造說明以外的文字。"
+            f"{shape}。"
+            f"最多 {limit} 筆；不要臆造說明以外的文字。"
         )
         data = self._complete(prompt)
         tags = data.get("tags", []) if isinstance(data, dict) else []
