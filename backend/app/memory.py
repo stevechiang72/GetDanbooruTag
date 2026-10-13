@@ -1,0 +1,172 @@
+"""In-memory stand-ins for the stores; used when create_app is not given a real one (tests, previews)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .constants import DEFAULT_TAG_LIST_NAME
+
+
+class MemoryTagListStore:
+    def __init__(self) -> None:
+        self._lists: dict[int, dict[str, Any]] = {1: self._empty(DEFAULT_TAG_LIST_NAME)}
+        self._active = 1
+        self._next_id = 2
+
+    @staticmethod
+    def _empty(name: str) -> dict[str, Any]:
+        return {"name": name, "positive": [], "negative": [], "weights": {}}
+
+    def get_tags(self, section: str = "positive") -> list[str]:
+        return self.get_tags_of(self._active, section)
+
+    def replace_tags(self, tags: list[str], section: str = "positive") -> list[str]:
+        item = self._lists[self._active]
+        other = "negative" if section == "positive" else "positive"
+        clean = list(dict.fromkeys(tags))
+        item[section] = clean
+        item[other] = [tag for tag in item[other] if tag not in clean]
+        present = {*item["positive"], *item["negative"]}
+        item["weights"] = {tag: weight for tag, weight in item["weights"].items() if tag in present}
+        return clean.copy()
+
+    def add_tag(self, tag: str, section: str = "positive") -> None:
+        item = self._lists[self._active]
+        other = "negative" if section == "positive" else "positive"
+        if tag in item[other]:
+            item[other].remove(tag)
+        if tag not in item[section]:
+            item[section].append(tag)
+
+    def get_weights(self) -> dict[str, float]:
+        return self.get_weights_of(self._active)
+
+    def set_weights(self, weights: dict[str, float]) -> None:
+        item = self._lists[self._active]
+        present = {*item["positive"], *item["negative"]}
+        item["weights"] = {tag: weight for tag, weight in weights.items() if tag in present and weight != 1.0}
+
+    def list_lists(self) -> list[dict[str, Any]]:
+        return [
+            {"id": list_id, "name": item["name"], "count": len(item["positive"])}
+            for list_id, item in self._lists.items()
+        ]
+
+    def get_active_id(self) -> int:
+        return self._active
+
+    def get_tags_of(self, list_id: int, section: str = "positive") -> list[str]:
+        return self._lists[list_id][section].copy()
+
+    def get_weights_of(self, list_id: int) -> dict[str, float]:
+        return self._lists[list_id]["weights"].copy()
+
+    def create_list(self, name: str) -> int:
+        list_id = self._next_id
+        self._next_id += 1
+        self._lists[list_id] = self._empty(name)
+        self._active = list_id
+        return list_id
+
+    def rename_list(self, list_id: int, name: str) -> None:
+        self._lists[list_id]["name"] = name
+
+    def delete_list(self, list_id: int) -> None:
+        del self._lists[list_id]
+        if self._active == list_id:
+            self._active = min(self._lists)
+
+    def set_active(self, list_id: int) -> None:
+        self._active = list_id
+
+
+class MemoryPresetStore:
+    def __init__(self) -> None:
+        self._presets: dict[str, dict[str, Any]] = {}
+
+    def list_presets(self) -> dict[str, dict[str, Any]]:
+        return {name: options.copy() for name, options in self._presets.items()}
+
+    def save_preset(self, name: str, options: dict[str, Any]) -> None:
+        self._presets[name] = options.copy()
+
+    def delete_preset(self, name: str) -> None:
+        self._presets.pop(name, None)
+
+
+class MemorySettingsStore:
+    def __init__(self) -> None:
+        self._settings = {
+            "inference_provider": "strata",
+            "strata_model": "qwen3.8-flash-next-coder-iq1_m",
+            "strata_endpoint": "http://127.0.0.1:8080",
+            "gemini_model": "gemini-2.5-flash",
+        }
+
+    def get(self) -> dict[str, str]:
+        return self._settings.copy()
+
+    def update(self, settings: dict[str, str]) -> dict[str, str]:
+        self._settings.update(settings)
+        return self.get()
+
+
+class MemoryCredentialStore:
+    def __init__(self) -> None:
+        self._credentials: dict[str, str] = {}
+
+    def set(self, name: str, value: str) -> None:
+        self._credentials[name] = value
+
+    def is_configured(self, name: str) -> bool:
+        return bool(self._credentials.get(name))
+
+
+class MemoryMappingStore:
+    def get_mapping(self, query: str) -> str | None:
+        return None
+
+    def set_mapping(self, query: str, tag: str) -> None:
+        return None
+
+
+class MemoryLocalizationStore:
+    def __init__(self) -> None:
+        self._items: dict[str, dict[str, str]] = {}
+
+    def get_localizations(self, tags: list[str]) -> dict[str, dict[str, str]]:
+        return {
+            tag: self._items[tag].copy()
+            for tag in tags
+            if tag in self._items
+        }
+
+    def save_localizations(
+        self,
+        items: list[dict[str, str]],
+        *,
+        provider: str,
+        model: str,
+    ) -> None:
+        for item in items:
+            name = item.get("name")
+            chinese_name = item.get("chinese_name")
+            if not isinstance(name, str) or not isinstance(chinese_name, str):
+                continue
+            self._items[name] = {
+                "chinese_name": chinese_name,
+                "description": item.get("description", "") if isinstance(item.get("description"), str) else "",
+                "provider": provider,
+                "model": model,
+            }
+
+
+class MemoryCategoryStore:
+    def __init__(self) -> None:
+        self._items: dict[str, str] = {}
+
+    def get_categories(self, tags: list[str]) -> dict[str, str]:
+        return {tag: self._items[tag] for tag in tags if tag in self._items}
+
+    def save_categories(self, categories: dict[str, str]) -> None:
+        self._items.update(categories)

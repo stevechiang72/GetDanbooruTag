@@ -1,31 +1,7 @@
 from fastapi.testclient import TestClient
 
 from backend.app.main import create_app
-
-
-class EmptyGateway:
-    def search_tags(self, query: str):
-        return []
-
-    def verify_tags(self, names: list[str]):
-        return [{"name": name, "category": "general", "post_count": 10} for name in names]
-
-    def related_tags(self, tag: str, order: str):
-        return []
-
-
-class NoopAiProvider:
-    def infer_candidates(self, query: str):
-        return []
-
-    def infer_scene_tags(self, text: str):
-        return []
-
-    def infer_similar_tags(self, tag: str):
-        return []
-
-    def localize_tags(self, tags: list[str]):
-        return []
+from tests.fakes import EmptyGateway, NoopAiProvider
 
 
 def test_tag_list_deduplicates_preserves_order_and_exports_prompt():

@@ -2,8 +2,7 @@ from fastapi.testclient import TestClient
 
 from backend.app.main import create_app
 from tests.png_helpers import comfy_prompt, make_png
-from tests.test_prompt_weights_api import NoopAiProvider
-from tests.test_tag_list_analysis_api import CountingGateway
+from tests.fakes import CountingGateway, NoopAiProvider
 
 KNOWN = {name: (0, 1000) for name in ["1girl", "blue_hair", "solo", "lowres", "bad_hands", "smile"]}
 

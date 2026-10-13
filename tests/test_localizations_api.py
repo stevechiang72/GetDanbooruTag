@@ -1,17 +1,7 @@
 from fastapi.testclient import TestClient
 
 from backend.app.main import MemoryLocalizationStore, create_app
-
-
-class EmptyGateway:
-    def search_tags(self, query: str):
-        return []
-
-    def verify_tags(self, names: list[str]):
-        return [{"name": name, "category": "general", "post_count": 10} for name in names]
-
-    def related_tags(self, tag: str, order: str):
-        return []
+from tests.fakes import EmptyGateway
 
 
 class BatchLocalizer:
@@ -26,6 +16,9 @@ class BatchLocalizer:
 
     def infer_similar_tags(self, tag: str):
         return []
+
+    def forget_localization_misses(self, tags: list[str]):
+        return None
 
     def localize_tags(self, tags: list[str]):
         self.calls.append(list(tags))
@@ -149,3 +142,33 @@ def test_refresh_ignores_cache_and_replaces_the_localization():
     assert response.json()["localizations"][0]["chinese_name"] == "中文 blue_pupils"
     assert response.json()["localizations"][0]["localization_source"] == "ai_inference"
     assert ai.calls == [["blue_pupils"]]
+
+
+def test_refresh_makes_the_provider_forget_recent_translation_failures():
+    from backend.app.runtime import CachingAiProvider
+
+    class Settings:
+        def get(self):
+            return {"inference_provider": "strata", "strata_model": "m"}
+
+    class Stubborn(BatchLocalizer):
+        answer = False
+
+        def localize_tags(self, tags: list[str]):
+            self.calls.append(list(tags))
+            return super().localize_tags(tags) if self.answer else []
+
+    inner = Stubborn()
+    client = TestClient(create_app(danbooru_gateway=EmptyGateway(), ai_provider=CachingAiProvider(inner, Settings())))
+
+    assert client.post("/api/localizations", json={"tags": ["odd"]}).json()["missing_tags"] == ["odd"]
+    client.post("/api/localizations", json={"tags": ["odd"]})
+    assert len(inner.calls) == 1  # a lone tag is already a single-tag request, so the cooldown holds after it
+
+    inner.answer = True
+    cooled = client.post("/api/localizations", json={"tags": ["odd"]}).json()
+    refreshed = client.post("/api/localizations", json={"tags": ["odd"], "refresh": True}).json()
+
+    assert cooled["missing_tags"] == ["odd"]
+    assert refreshed["missing_tags"] == []
+    assert refreshed["localizations"][0]["chinese_name"] == "中文 odd"

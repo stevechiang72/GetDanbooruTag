@@ -51,7 +51,7 @@ def test_sqlite_store_closes_every_connection(tmp_path, monkeypatch):
         opened.append(connection)
         return connection
 
-    monkeypatch.setattr("backend.app.runtime.sqlite3.connect", tracking_connect)
+    monkeypatch.setattr("backend.app.sqlite_store.sqlite3.connect", tracking_connect)
     store = SqliteStore(tmp_path / "app.sqlite3")
     store.update({"strata_model": "other"})
     store.replace_tags(["blue_eyes"])
@@ -80,3 +80,19 @@ def test_sqlite_store_migrates_ollama_settings_to_strata(tmp_path):
     assert settings["strata_endpoint"] == "http://127.0.0.1:8080"
     assert settings["gemini_model"] == "gemini-2.5-pro"
     assert "ollama_model" not in settings and "ollama_endpoint" not in settings
+
+
+def test_schema_version_is_recorded_and_existing_unversioned_databases_are_adopted(tmp_path):
+    database = tmp_path / "app.sqlite3"
+    first = SqliteStore(database)
+    first.add_tag("blue_hair")
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        connection.execute("PRAGMA user_version = 0")
+
+    reopened = SqliteStore(database)
+
+    assert reopened.get_tags() == ["blue_hair"]
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"

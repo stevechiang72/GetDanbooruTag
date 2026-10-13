@@ -1,7 +1,7 @@
 from fastapi.testclient import TestClient
 
 from backend.app.main import create_app
-from tests.test_prompt_weights_api import EmptyGateway, NoopAiProvider
+from tests.fakes import EmptyGateway, NoopAiProvider
 
 
 def make_client() -> TestClient:

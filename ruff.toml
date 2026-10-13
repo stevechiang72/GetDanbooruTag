@@ -1,0 +1,5 @@
+# Only real mistakes (unused or undefined names, syntax errors); the project has no formatter.
+line-length = 120
+
+[lint]
+select = ["F", "E9"]

@@ -1,8 +1,11 @@
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
+from backend.app.errors import DanbooruUnavailable
 from backend.app.main import MemoryLocalizationStore, create_app
 from backend.app.runtime import DanbooruGateway
+from tests.fakes import EmptyGateway
 
 
 class PupilsGateway:
@@ -12,17 +15,6 @@ class PupilsGateway:
             {"name": "pupils", "category": "general", "post_count": 50_000, "source": "danbooru_direct"},
             {"name": "dilated_pupils", "category": "general", "post_count": 1_000, "source": "danbooru_direct"},
         ]
-
-    def verify_tags(self, names: list[str]):
-        return [{"name": name, "category": "general", "post_count": 10} for name in names]
-
-    def related_tags(self, tag: str, order: str):
-        return []
-
-
-class EmptyGateway:
-    def search_tags(self, query: str):
-        return []
 
     def verify_tags(self, names: list[str]):
         return [{"name": name, "category": "general", "post_count": 10} for name in names]
@@ -175,10 +167,45 @@ def test_danbooru_gateway_uses_injected_client_for_autocomplete():
     assert requests[0].url.params["search[query]"] == "blue_eyes"
 
 
-def test_danbooru_gateway_returns_no_candidates_on_http_error():
+def test_danbooru_gateway_reports_http_errors_instead_of_returning_no_candidates():
     client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(500)))
 
-    assert DanbooruGateway(client=client).search_tags("blue eyes") == []
+    with pytest.raises(DanbooruUnavailable):
+        DanbooruGateway(client=client, retry_delay=0).search_tags("blue eyes")
+
+
+def test_danbooru_gateway_retries_once_when_rate_limited():
+    statuses = iter([429, 200])
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        status = next(statuses)
+        calls.append(status)
+        return httpx.Response(status, json=[{"value": "blue_eyes", "category": 0, "post_count": 5}])
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+
+    result = DanbooruGateway(client=client, retry_delay=0).search_tags("blue eyes")
+
+    assert [item["name"] for item in result] == ["blue_eyes"]
+    assert calls == [429, 200]
+
+
+def test_danbooru_gateway_gives_up_after_one_retry_on_connection_errors():
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise httpx.ConnectError("refused")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+
+    with pytest.raises(DanbooruUnavailable) as error:
+        DanbooruGateway(client=client, retry_delay=0).related_tags("blue_hair")
+
+    assert calls == 2
+    assert str(error.value) == "ConnectError"
 
 
 def test_danbooru_gateway_verifies_names_in_one_request_and_skips_unusable_tags():
@@ -204,10 +231,45 @@ def test_danbooru_gateway_verifies_names_in_one_request_and_skips_unusable_tags(
     assert requests[0].url.params["search[name_comma]"] == "long_hair,old_tag,empty_tag"
 
 
-def test_danbooru_gateway_verification_returns_nothing_on_http_error():
+def test_danbooru_gateway_verification_reports_http_errors():
     client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(503)))
 
-    assert DanbooruGateway(client=client).verify_tags(["long_hair"]) == []
+    with pytest.raises(DanbooruUnavailable):
+        DanbooruGateway(client=client, retry_delay=0).verify_tags(["long_hair"])
+
+
+class DownGateway(EmptyGateway):
+    def search_tags(self, query: str):
+        raise DanbooruUnavailable("ConnectError")
+
+    def verify_tags(self, names: list[str]):
+        raise DanbooruUnavailable("ConnectError")
+
+    def related_tags(self, tag: str, order: str):
+        raise DanbooruUnavailable("ConnectError")
+
+
+def test_search_reports_a_danbooru_outage_without_falling_back_to_ai():
+    class CountingAi(RecordingAiProvider):
+        inferred = 0
+
+        def infer_candidates(self, query: str):
+            type(self).inferred += 1
+            return super().infer_candidates(query)
+
+    client = TestClient(create_app(danbooru_gateway=DownGateway(), ai_provider=CountingAi()))
+
+    response = client.post("/api/search", json={"query": "制服"})
+
+    assert response.status_code == 502
+    assert "Danbooru" in response.json()["detail"]
+    assert CountingAi.inferred == 0
+
+
+def test_related_tags_report_a_danbooru_outage():
+    client = TestClient(create_app(danbooru_gateway=DownGateway(), ai_provider=RecordingAiProvider()))
+
+    assert client.post("/api/related-tags", json={"tag": "blue_hair"}).status_code == 502
 
 
 def test_danbooru_gateway_default_client_identifies_the_app():

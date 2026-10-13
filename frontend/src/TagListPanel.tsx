@@ -172,15 +172,13 @@ export function TagListPanel({ tags, negativeTags, weights, reload, setMessage, 
     const load = (canRetry: boolean) =>
       request<Analysis>("/api/tag-list/analysis")
         .then(data => {
-          if (sequence !== analysisSequence.current) return;
-          setAnalysis(data);
-          // 「查無」也可能只是剛好遇到暫時連不上 Danbooru，所以多查一次再下結論。
-          if (canRetry && data.tags.some(item => item.status === "unknown")) {
-            retryTimer = window.setTimeout(() => void load(false), 4000);
-          }
+          if (sequence === analysisSequence.current) setAnalysis(data);
         })
         .catch(() => {
-          if (sequence === analysisSequence.current) setAnalysis(null);
+          if (sequence !== analysisSequence.current) return;
+          // 連不上 Danbooru 時伺服器回 502（不再把它當成「查無」）；稍後再試一次，仍失敗才清掉提示。
+          if (canRetry) retryTimer = window.setTimeout(() => void load(false), 4000);
+          else setAnalysis(null);
         });
     const timer = window.setTimeout(() => void load(true), 500);
     return () => {

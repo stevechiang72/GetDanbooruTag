@@ -1,27 +1,7 @@
 from fastapi.testclient import TestClient
 
 from backend.app.main import create_app
-from tests.test_prompt_weights_api import NoopAiProvider
-
-
-class CountingGateway:
-    def __init__(self, tags: dict[str, tuple[int, int]]):
-        self.tags = tags  # name -> (category, post_count)
-        self.verify_calls: list[list[str]] = []
-
-    def search_tags(self, query: str):
-        return []
-
-    def verify_tags(self, names: list[str]):
-        self.verify_calls.append(list(names))
-        return [
-            {"name": name, "category": self.tags[name][0], "post_count": self.tags[name][1]}
-            for name in names
-            if name in self.tags
-        ]
-
-    def related_tags(self, tag: str, order: str):
-        return []
+from tests.fakes import CountingGateway, NoopAiProvider
 
 
 def make_client(tags: dict[str, tuple[int, int]]) -> tuple[TestClient, CountingGateway]:

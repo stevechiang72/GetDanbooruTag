@@ -1,0 +1,133 @@
+"""Turning Tag lists into strings: Danbooru lookups, category ordering and Prompt String rendering."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from .constants import CATEGORY_GROUP_RANK, CATEGORY_LOOKUP_BATCH_SIZE, DANBOORU_CATEGORIES, SUBJECT_COUNT_TAG
+from .errors import DanbooruUnavailable
+from .models import ExportParams, ExportResponse
+from .prompt_text import render_prompt
+from .protocols import CategoryStore, TagGateway, TagListStore
+
+logger = logging.getLogger(__name__)
+
+
+def _normalize_category(value: Any) -> str | None:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return DANBOORU_CATEGORIES.get(value)
+    if isinstance(value, str) and value.lower() in CATEGORY_GROUP_RANK:
+        return value.lower()
+    return None
+
+
+
+class ListExporter:
+    """Looks tags up on Danbooru (caching their categories) and renders lists as export text."""
+
+    def __init__(
+        self, danbooru_gateway: TagGateway, category_store: CategoryStore, tag_list_store: TagListStore
+    ) -> None:
+        self.danbooru_gateway = danbooru_gateway
+        self.category_store = category_store
+        self.tag_list_store = tag_list_store
+
+    def lookup_tags(self, names: list[str]) -> dict[str, dict[str, Any]]:
+        """Ask Danbooru about the tags in batches; tags it does not return are missing, deprecated or empty.
+
+        Categories are cached on the way through so grouped exports do not need another lookup.
+        """
+        found: dict[str, dict[str, Any]] = {}
+        for start in range(0, len(names), CATEGORY_LOOKUP_BATCH_SIZE):
+            fetched_categories: dict[str, str] = {}
+            for item in self.danbooru_gateway.verify_tags(names[start : start + CATEGORY_LOOKUP_BATCH_SIZE]):
+                name = item.get("name")
+                if not isinstance(name, str):
+                    continue
+                category = _normalize_category(item.get("category"))
+                found[name] = {"category": category, "post_count": item.get("post_count")}
+                if category:
+                    fetched_categories[name] = category
+            if fetched_categories:
+                self.category_store.save_categories(fetched_categories)
+        return found
+
+    def resolve_categories(self, tags: list[str]) -> dict[str, str]:
+        """Cached Danbooru categories for the tags; tags Danbooru cannot confirm are left out."""
+        known = self.category_store.get_categories(tags)
+        missing = [tag for tag in tags if tag not in known]
+        try:
+            looked_up = self.lookup_tags(missing)
+        except DanbooruUnavailable as error:
+            # Copying a prompt must keep working offline; uncategorized tags are treated as general tags.
+            logger.error("Danbooru category lookup failed: %s", error)
+            return known
+        for name, info in looked_up.items():
+            if info["category"]:
+                known[name] = info["category"]
+        return known
+
+
+    def build_export(
+        self,
+        tags: list[str],
+        weights: dict[str, float],
+        *,
+        format: str,
+        escape_parentheses: bool,
+        spaces: bool,
+        group: bool,
+        group_weight: float | None,
+        prefix: str,
+        suffix: str,
+    ) -> ExportResponse:
+        if format == "danbooru":
+            return ExportResponse(text=" ".join(tags))
+        unresolved: list[str] | None = None
+        if group:
+            categories = self.resolve_categories(tags)
+            unresolved = [tag for tag in tags if tag not in categories]
+
+            def rank(tag: str) -> int:
+                if SUBJECT_COUNT_TAG.match(tag):
+                    return 0
+                return CATEGORY_GROUP_RANK[categories.get(tag, "general")]
+
+            tags = sorted(tags, key=rank)
+        text = render_prompt(
+            tags,
+            weights,
+            escape_parentheses=escape_parentheses,
+            spaces=spaces,
+            group_weight=group_weight,
+            prefix=prefix,
+            suffix=suffix,
+        )
+        return ExportResponse(text=text, unresolved=unresolved)
+
+    def collect_lists(self, list_ids: list[int], section: str) -> tuple[list[str], dict[str, float]]:
+        """Tags of the section merged in list order (duplicates dropped) with the first weight seen."""
+        tags = list(dict.fromkeys(tag for list_id in list_ids for tag in self.tag_list_store.get_tags_of(list_id, section)))
+        weights: dict[str, float] = {}
+        for list_id in list_ids:
+            for tag, weight in self.tag_list_store.get_weights_of(list_id).items():
+                if tag in tags:
+                    weights.setdefault(tag, weight)
+        return tags, weights
+
+    def export_lists(self, list_ids: list[int], params: ExportParams) -> ExportResponse:
+        """Merge the lists in order and render them the way the query options ask for."""
+        # Danbooru search strings are for the positive tags only.
+        tags, tag_weights = self.collect_lists(list_ids, "positive" if params.format == "danbooru" else params.section)
+        return self.build_export(
+            tags,
+            tag_weights if params.weights else {},
+            format=params.format,
+            escape_parentheses=params.escape_parentheses,
+            spaces=params.spaces,
+            group=params.group,
+            group_weight=params.group_weight,
+            prefix=params.prefix,
+            suffix=params.suffix,
+        )

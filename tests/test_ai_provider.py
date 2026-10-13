@@ -1,6 +1,7 @@
 import json
 
 import httpx
+import pytest
 
 from backend.app.runtime import ConfiguredAiProvider
 
@@ -86,3 +87,23 @@ def test_strata_uses_openai_compatible_chat_completions():
     assert sent["model"] == "qwen3.8-flash-next-coder-iq1_m"
     assert sent["response_format"] == {"type": "json_object"}
     assert sent["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_connection_check_uses_the_selected_provider_and_raises_on_failure():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200 if request.url.path == "/v1/models" else 500, json={})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    provider = ConfiguredAiProvider(StrataSettings(), NoCredentials(), client=client)
+
+    provider.check_connection()
+    assert seen[0].url.path == "/v1/models"
+
+    broken = ConfiguredAiProvider(
+        StrataSettings(), NoCredentials(), client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    )
+    with pytest.raises(httpx.HTTPStatusError):
+        broken.check_connection()

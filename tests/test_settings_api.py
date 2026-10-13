@@ -1,31 +1,7 @@
 from fastapi.testclient import TestClient
 
 from backend.app.main import create_app
-
-
-class EmptyGateway:
-    def search_tags(self, query: str):
-        return []
-
-    def verify_tags(self, names: list[str]):
-        return [{"name": name, "category": "general", "post_count": 10} for name in names]
-
-    def related_tags(self, tag: str, order: str):
-        return []
-
-
-class NoopAiProvider:
-    def infer_candidates(self, query: str):
-        return []
-
-    def infer_scene_tags(self, text: str):
-        return []
-
-    def infer_similar_tags(self, tag: str):
-        return []
-
-    def localize_tags(self, tags: list[str]):
-        return []
+from tests.fakes import EmptyGateway, NoopAiProvider
 
 
 def test_settings_expose_configuration_state_but_never_api_key_values():
@@ -51,3 +27,18 @@ def test_settings_expose_configuration_state_but_never_api_key_values():
         "gemini_credentials_configured": True,
     }
     assert "secret-value" not in settings.text
+
+
+def test_connection_test_reports_success_and_failure_without_leaking_details():
+    class Failing(NoopAiProvider):
+        def check_connection(self):
+            raise RuntimeError("http://secret-host:1234 refused")
+
+    ok = TestClient(create_app(danbooru_gateway=EmptyGateway(), ai_provider=NoopAiProvider()))
+    bad = TestClient(create_app(danbooru_gateway=EmptyGateway(), ai_provider=Failing()))
+
+    assert ok.post("/api/settings/test").json() == {"ok": True, "message": "已連線至 本機 Strata。"}
+    failed = bad.post("/api/settings/test")
+    assert failed.status_code == 200
+    assert failed.json()["ok"] is False
+    assert "secret-host" not in failed.text

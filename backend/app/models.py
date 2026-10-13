@@ -1,0 +1,229 @@
+"""Request and response bodies of the HTTP API."""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Literal
+
+from fastapi import Query
+from pydantic import BaseModel, Field, field_validator
+
+from .constants import (
+    LOCALIZATION_REQUEST_LIMIT,
+    PROMPT_AFFIX_LIMIT,
+    SCENE_DESCRIPTION_LIMIT,
+    TAG_LIST_NAME_LIMIT,
+)
+from .prompt_text import WEIGHT_MAX, WEIGHT_MIN
+
+
+class SearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=200)
+
+
+class SearchResponse(BaseModel):
+    candidates: list[dict[str, Any]]
+    localization_pending: list[str] = Field(default_factory=list)
+    localization_warning: str | None = None
+
+
+class LocalizationsRequest(BaseModel):
+    tags: list[str] = Field(min_length=1, max_length=LOCALIZATION_REQUEST_LIMIT)
+    refresh: bool = False
+
+
+class LocalizationsResponse(BaseModel):
+    localizations: list[dict[str, str]]
+    missing_tags: list[str]
+    provider: Literal["strata", "gemini"]
+    localization_warning: str | None = None
+
+
+class DescribeRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=SCENE_DESCRIPTION_LIMIT)
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def strip_text(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
+
+
+class SimilarTagsRequest(BaseModel):
+    tag: str = Field(min_length=1, max_length=200)
+
+
+class MappingRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=200)
+    tag: str = Field(min_length=1, max_length=200)
+
+
+class RelatedTagsRequest(BaseModel):
+    tag: str = Field(min_length=1, max_length=200)
+    order: Literal["cosine", "frequency", "jaccard"] = "cosine"
+
+
+class TagListRequest(BaseModel):
+    tags: list[str]
+
+
+class TagListResponse(BaseModel):
+    tags: list[str]
+
+
+class AddTagRequest(BaseModel):
+    tag: str = Field(min_length=1, max_length=200)
+    section: Literal["positive", "negative"] = "positive"
+
+    @field_validator("tag", mode="before")
+    @classmethod
+    def normalize_tag(cls, value: Any) -> Any:
+        return value.strip().lower().replace(" ", "_") if isinstance(value, str) else value
+
+
+class ActiveListResponse(BaseModel):
+    tags: list[str]
+    negative_tags: list[str]
+    weights: dict[str, float]
+
+
+class TagListNameRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=TAG_LIST_NAME_LIMIT)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def strip_name(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
+
+
+class TagListsResponse(BaseModel):
+    lists: list[dict[str, Any]]
+    active_id: int
+
+
+class PromptOptions(BaseModel):
+    """How a Tag list becomes a Prompt String; stored as a named preset."""
+
+    escape_parentheses: bool = True
+    spaces: bool = False
+    group: bool = False
+    group_weight: float | None = Field(default=None, ge=WEIGHT_MIN, le=WEIGHT_MAX)
+    prefix: str = Field(default="", max_length=PROMPT_AFFIX_LIMIT)
+    suffix: str = Field(default="", max_length=PROMPT_AFFIX_LIMIT)
+    negative_prefix: str = Field(default="", max_length=PROMPT_AFFIX_LIMIT)
+    negative_suffix: str = Field(default="", max_length=PROMPT_AFFIX_LIMIT)
+
+
+class PresetsResponse(BaseModel):
+    presets: list[dict[str, Any]]
+
+
+class PromptsResponse(BaseModel):
+    positive: str
+    negative: str
+    unresolved: list[str] | None = None
+
+
+class AnalysisResponse(BaseModel):
+    tags: list[dict[str, Any]]
+    conflicts: list[dict[str, Any]]
+    rare_threshold: int
+
+
+class ImageImportResponse(BaseModel):
+    source: Literal["comfyui", "a1111"]
+    added: dict[str, list[str]]
+    weights: dict[str, float]
+    skipped: list[str]
+    tags: list[str]
+    negative_tags: list[str]
+
+
+class WeightsRequest(BaseModel):
+    weights: dict[str, Annotated[float, Field(ge=WEIGHT_MIN, le=WEIGHT_MAX)]]
+
+
+class WeightsResponse(BaseModel):
+    weights: dict[str, float]
+
+
+class ExportResponse(BaseModel):
+    text: str
+    # Only present for grouped exports: tags whose Danbooru category could not be determined.
+    unresolved: list[str] | None = None
+
+
+class TagListImportRequest(BaseModel):
+    text: str = Field(max_length=200_000)
+    mode: Literal["merge", "replace"] = "merge"
+
+
+class BackupResponse(BaseModel):
+    data: dict[str, Any]
+
+
+class RestoreRequest(BaseModel):
+    data: dict[str, Any]
+    # Restoring is previewed first (apply=False); nothing is written until the user confirms.
+    apply: bool = False
+
+
+class RestoreResponse(BaseModel):
+    applied: bool
+    added: dict[str, list[str]]
+    conflicts: dict[str, list[str]]
+    unchanged: int
+
+
+class SettingsRequest(BaseModel):
+    inference_provider: Literal["gemini", "strata"]
+    strata_model: str = Field(max_length=200)
+    strata_endpoint: str = Field(default="http://127.0.0.1:8080", max_length=500, pattern=r"^https?://[^\s/?#]+[^\s]*$")
+    # The model name becomes part of the Gemini URL path, so only plain identifier characters are allowed.
+    gemini_model: str = Field(default="gemini-2.5-flash", max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+class SettingsResponse(BaseModel):
+    inference_provider: Literal["gemini", "strata"]
+    strata_model: str
+    strata_endpoint: str
+    gemini_model: str
+    danbooru_credentials_configured: bool
+    gemini_credentials_configured: bool
+
+
+class ConnectionTestResponse(BaseModel):
+    ok: bool
+    message: str
+
+
+class CredentialRequest(BaseModel):
+    api_key: str = Field(min_length=1, max_length=500)
+
+
+class CredentialStatusResponse(BaseModel):
+    configured: bool
+
+
+class ExportParams:
+    """Query options shared by every export endpoint (used as a FastAPI dependency)."""
+
+    def __init__(
+        self,
+        format: Literal["danbooru", "prompt"] = "danbooru",
+        section: Literal["positive", "negative"] = "positive",
+        escape_parentheses: bool = True,
+        spaces: bool = False,
+        group: bool = False,
+        weights: bool = True,
+        group_weight: float | None = Query(None, ge=WEIGHT_MIN, le=WEIGHT_MAX),
+        prefix: str = Query("", max_length=PROMPT_AFFIX_LIMIT),
+        suffix: str = Query("", max_length=PROMPT_AFFIX_LIMIT),
+    ) -> None:
+        self.format = format
+        self.section = section
+        self.escape_parentheses = escape_parentheses
+        self.spaces = spaces
+        self.group = group
+        self.weights = weights
+        self.group_weight = group_weight
+        self.prefix = prefix
+        self.suffix = suffix

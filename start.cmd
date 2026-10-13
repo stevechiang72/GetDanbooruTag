@@ -10,13 +10,18 @@ if not exist "frontend\node_modules" (
   call npm ci || goto :error
   cd ..
 )
+rem Rebuild the UI when its sources are newer than the last build.
+if exist "frontend\dist\index.html" (
+  powershell -NoProfile -Command "$built=(Get-Item 'frontend\dist\index.html').LastWriteTime; $stale=Get-ChildItem 'frontend\src','frontend\index.html','frontend\package.json' -Recurse -File | Where-Object { $_.LastWriteTime -gt $built }; if ($stale) { exit 1 }"
+  if errorlevel 1 del "frontend\dist\index.html"
+)
 if not exist "frontend\dist\index.html" (
   cd frontend
   call npm run build || goto :error
   cd ..
 )
 start "Danbooru Tag Explorer" http://127.0.0.1:8765
-.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8765
+.venv\Scripts\python.exe -m uvicorn --factory backend.app.main:create_default_app --host 127.0.0.1 --port 8765
 goto :end
 :error
 echo.

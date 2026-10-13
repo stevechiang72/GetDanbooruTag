@@ -1,15 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { request } from "./api";
+import { isAbort, replaceAbort, request } from "./api";
+import { CandidateList } from "./CandidateList";
+import { SettingsModal } from "./SettingsModal";
 import { TagListPanel } from "./TagListPanel";
-
-type Candidate = {
-  name: string;
-  chinese_name?: string;
-  description?: string;
-  source: string;
-  post_count?: number;
-  localization_source?: "cache" | "ai_inference";
-};
+import type { Candidate, Settings } from "./types";
 
 type SearchPayload = {
   candidates: Candidate[];
@@ -29,30 +23,11 @@ type LocalizationsPayload = {
   localization_warning?: string | null;
 };
 
-type Settings = {
-  inference_provider: "strata" | "gemini";
-  strata_model: string;
-  strata_endpoint: string;
-  gemini_model: string;
-  danbooru_credentials_configured: boolean;
-  gemini_credentials_configured: boolean;
+type ActiveList = {
+  tags: string[];
+  negative_tags: string[];
+  weights: Record<string, number>;
 };
-
-const sourceText: Record<string, string> = {
-  danbooru_direct: "Danbooru",
-  danbooru_other_name: "Danbooru 別名",
-  danbooru_related: "Danbooru 關聯",
-  local_mapping: "本機對應",
-  ai_inference: "AI 推測",
-};
-
-function chineseTooltip(item: Candidate): string {
-  const note = "中文內容為 AI 推測";
-  if (item.description?.trim()) {
-    return `${item.description.trim()}\n（${note}）`;
-  }
-  return note;
-}
 
 function mergeLocalizations(items: Candidate[], localized: LocalizationsPayload["localizations"]): Candidate[] {
   const byName = new Map(localized.map(item => [item.name, item]));
@@ -78,9 +53,14 @@ export function App() {
   const [mode, setMode] = useState<"search" | "describe">("search");
   const [relatedBase, setRelatedBase] = useState("");
   const [similarBase, setSimilarBase] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [localizing, setLocalizing] = useState(0);
   const searchSequence = useRef(0);
   const relatedSequence = useRef(0);
   const similarSequence = useRef(0);
+  const searchAbort = useRef<AbortController | null>(null);
+  const relatedAbort = useRef<AbortController | null>(null);
+  const similarAbort = useRef<AbortController | null>(null);
   const localizationQueue = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
@@ -96,17 +76,16 @@ export function App() {
     }
   }
 
-  function statusMessage(base: string, warning?: string | null) {
-    return warning ? `${base} ${warning}` : base;
-  }
+  const providerName = () => (settings?.inference_provider === "gemini" ? "Gemini" : "本機 Strata");
 
+  /** 中文資料另外補上：進度顯示在面板標題旁，不佔用上方的狀態訊息，只有失敗才會提示。 */
   async function fillMissingChinese(
     pending: string[],
     update: React.Dispatch<React.SetStateAction<Candidate[]>>,
     isCurrent: () => boolean,
-    completeMessage: string,
   ) {
     if (!pending.length) return;
+    setLocalizing(count => count + 1);
     try {
       let data: LocalizationsPayload | undefined;
       const job = localizationQueue.current.then(async () => {
@@ -118,12 +97,15 @@ export function App() {
       localizationQueue.current = job.catch(() => undefined);
       await job;
       const localizationData = data;
-      if (!localizationData) return;
-      if (!isCurrent()) return;
+      if (!localizationData || !isCurrent()) return;
       update(current => mergeLocalizations(current, localizationData.localizations));
-      setMessage(statusMessage(completeMessage, localizationData.localization_warning));
+      if (localizationData.localization_warning) {
+        setMessage(`${localizationData.localization_warning}；英文 Tag 仍可正常使用。`);
+      }
     } catch {
       if (isCurrent()) setMessage("中文資料暫時無法產生；英文 Tag 仍可正常使用。");
+    } finally {
+      setLocalizing(count => count - 1);
     }
   }
 
@@ -133,6 +115,10 @@ export function App() {
     const sequence = ++searchSequence.current;
     relatedSequence.current += 1;
     similarSequence.current += 1;
+    relatedAbort.current?.abort();
+    similarAbort.current?.abort();
+    const signal = replaceAbort(searchAbort);
+    setBusy(true);
     setMessage("正在搜尋 Danbooru…");
     setSimilar([]);
     setRelated([]);
@@ -143,6 +129,7 @@ export function App() {
       const data = await request<SearchPayload>("/api/search", {
         method: "POST",
         body: JSON.stringify({ query: submittedQuery }),
+        signal,
       });
       if (sequence !== searchSequence.current) return;
       setCandidates(data.candidates);
@@ -150,22 +137,15 @@ export function App() {
         setMessage("沒有直接結果；可確認 AI 設定後再搜尋。");
         return;
       }
+      setMessage(`找到 ${data.candidates.length} 個候補。`);
       void loadRelated(data.candidates[0].name, "cosine");
-      if (data.localization_pending.length) {
-        setMessage(`找到 ${data.candidates.length} 個候補，正在補上中文資料…`);
-        void fillMissingChinese(
-          data.localization_pending,
-          setCandidates,
-          () => sequence === searchSequence.current,
-          `找到 ${data.candidates.length} 個候補，中文資料已更新。`,
-        );
-      } else {
-        setMessage(`找到 ${data.candidates.length} 個候補。`);
-      }
+      void fillMissingChinese(data.localization_pending, setCandidates, () => sequence === searchSequence.current);
     } catch (error) {
-      if (sequence === searchSequence.current) {
+      if (sequence === searchSequence.current && !isAbort(error)) {
         setMessage(error instanceof Error ? error.message : "搜尋失敗");
       }
+    } finally {
+      if (sequence === searchSequence.current) setBusy(false);
     }
   }
 
@@ -175,7 +155,11 @@ export function App() {
     const sequence = ++searchSequence.current;
     relatedSequence.current += 1;
     similarSequence.current += 1;
-    setMessage(`使用 ${settings?.inference_provider === "gemini" ? "Gemini" : "本機 Strata"} 從描述生成 Tag…`);
+    relatedAbort.current?.abort();
+    similarAbort.current?.abort();
+    const signal = replaceAbort(searchAbort);
+    setBusy(true);
+    setMessage(`使用 ${providerName()} 從描述生成 Tag…`);
     setSimilar([]);
     setRelated([]);
     setSimilarBase("");
@@ -184,6 +168,7 @@ export function App() {
       const data = await request<SearchPayload>("/api/describe", {
         method: "POST",
         body: JSON.stringify({ text }),
+        signal,
       });
       if (sequence !== searchSequence.current) return;
       setCandidates(data.candidates);
@@ -191,44 +176,34 @@ export function App() {
         setMessage("AI 沒有產生可驗證的 Tag；可以換個說法再試。");
         return;
       }
-      const done = `已產生 ${data.candidates.length} 個 AI 推測的候補（皆為 Danbooru 上存在的 Tag）。請確認後再加入。`;
-      if (data.localization_pending.length) {
-        setMessage(`${done} 正在補上中文資料…`);
-        void fillMissingChinese(data.localization_pending, setCandidates, () => sequence === searchSequence.current, done);
-      } else {
-        setMessage(done);
-      }
+      setMessage(`已產生 ${data.candidates.length} 個 AI 推測的候補（皆為 Danbooru 上存在的 Tag）。請確認後再加入。`);
+      void fillMissingChinese(data.localization_pending, setCandidates, () => sequence === searchSequence.current);
     } catch (error) {
-      if (sequence === searchSequence.current) {
+      if (sequence === searchSequence.current && !isAbort(error)) {
         setMessage(error instanceof Error ? error.message : "AI 服務失敗");
       }
+    } finally {
+      if (sequence === searchSequence.current) setBusy(false);
     }
   }
 
   async function generateSimilar(tag: string) {
     const sequence = ++similarSequence.current;
+    const signal = replaceAbort(similarAbort);
     setSimilarBase(tag);
-    setMessage(`使用 ${settings?.inference_provider === "gemini" ? "Gemini" : "本機 Strata"} 推測相似 Tag…`);
+    setMessage(`使用 ${providerName()} 推測相似 Tag…`);
     try {
       const data = await request<SearchPayload>("/api/similar-tags", {
         method: "POST",
         body: JSON.stringify({ tag }),
+        signal,
       });
       if (sequence !== similarSequence.current) return;
       setSimilar(data.candidates);
-      if (data.localization_pending.length) {
-        setMessage("已產生相似 Tag，正在補上中文資料…");
-        void fillMissingChinese(
-          data.localization_pending,
-          setSimilar,
-          () => sequence === similarSequence.current,
-          "已產生 AI 推測結果。請確認後再加入。",
-        );
-      } else {
-        setMessage("已產生 AI 推測結果。請確認後再加入。");
-      }
+      setMessage("已產生 AI 推測結果。請確認後再加入。");
+      void fillMissingChinese(data.localization_pending, setSimilar, () => sequence === similarSequence.current);
     } catch (error) {
-      if (sequence === similarSequence.current) {
+      if (sequence === similarSequence.current && !isAbort(error)) {
         setMessage(error instanceof Error ? error.message : "AI 服務失敗");
       }
     }
@@ -236,23 +211,17 @@ export function App() {
 
   async function loadRelated(tag: string, order = "cosine") {
     const sequence = ++relatedSequence.current;
+    const signal = replaceAbort(relatedAbort);
     setRelatedBase(tag);
     try {
       const data = await request<SearchPayload>("/api/related-tags", {
         method: "POST",
         body: JSON.stringify({ tag, order }),
+        signal,
       });
       if (sequence !== relatedSequence.current) return;
       setRelated(data.candidates);
-      if (data.localization_pending.length) {
-        setMessage("Related Tags 已顯示，正在補上中文資料…");
-        void fillMissingChinese(
-          data.localization_pending,
-          setRelated,
-          () => sequence === relatedSequence.current,
-          "Related Tags 中文資料已更新。",
-        );
-      }
+      void fillMissingChinese(data.localization_pending, setRelated, () => sequence === relatedSequence.current);
     } catch {
       if (sequence === relatedSequence.current) setRelated([]);
     }
@@ -278,90 +247,29 @@ export function App() {
   }
 
   function addTag(tag: string, section: "positive" | "negative" = "positive") {
-    const current = section === "positive" ? tags : negativeTags;
-    if (current.includes(tag)) return Promise.resolve();
+    if ((section === "positive" ? tags : negativeTags).includes(tag)) return Promise.resolve();
     return attempt(async () => {
-      await request(section === "positive" ? "/api/tag-list" : "/api/tag-list/negative", {
-        method: "PUT",
-        body: JSON.stringify({ tags: [...current, tag] }),
+      // 由伺服器一次完成「加入並去重」，連續點擊或多個分頁也不會互相覆蓋。
+      const state = await request<ActiveList>("/api/tag-list/items", {
+        method: "POST",
+        body: JSON.stringify({ tag, section }),
       });
-      await reloadActiveList();
+      setTags(state.tags);
+      setNegativeTags(state.negative_tags);
+      setWeights(state.weights);
     });
   }
 
-  function saveSettings(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!settings) return Promise.resolve();
-    const data = new FormData(event.currentTarget);
-    const next = {
-      ...settings,
-      inference_provider: data.get("provider") as "strata" | "gemini",
-      strata_model: String(data.get("strata_model")),
-      strata_endpoint: String(data.get("strata_endpoint")),
-      gemini_model: String(data.get("gemini_model")),
-    };
-    return attempt(async () => {
-      const saved = await request<Settings>("/api/settings", { method: "PUT", body: JSON.stringify(next) });
-      setSettings(saved);
-      setShowSettings(false);
-      setMessage("設定已儲存。API Key 不會顯示或存入瀏覽器。");
-    });
-  }
-
-  function saveGeminiKey(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    return attempt(async () => {
-      await request("/api/credentials/gemini", {
-        method: "PUT",
-        body: JSON.stringify({ api_key: String(data.get("gemini_key")) }),
-      });
-      setSettings(current => (current ? { ...current, gemini_credentials_configured: true } : current));
-      form.reset();
-      setMessage("Gemini API Key 已保存到 Windows Credential Manager。");
-    });
-  }
-
-  const cards = (items: Candidate[]) =>
-    items.map(item => (
-      <article className="candidate" key={`${item.source}-${item.name}`}>
-        <div>
-          <strong>{item.name}</strong>
-          {item.chinese_name && (
-            <span className="cn" title={chineseTooltip(item)}>
-              {item.chinese_name}
-            </span>
-          )}
-          <small>
-            {sourceText[item.source] ?? item.source}
-            {item.post_count ? ` · ${item.post_count.toLocaleString()} posts` : ""}
-          </small>
-        </div>
-        <div className="candidate-actions">
-          {tags.includes(item.name) ? (
-            <span className="added">已加入</span>
-          ) : (
-            <button className="primary" title="加入 Tag 清單（正向）" onClick={() => addTag(item.name)}>
-              ＋ 加入
-            </button>
-          )}
-          {negativeTags.includes(item.name) ? (
-            <span className="added">已列為負面</span>
-          ) : (
-            <button className="negative" title="加入負面 Tag（不想出現的內容）" onClick={() => addTag(item.name, "negative")}>
-              － 負面
-            </button>
-          )}
-          <button className="ghost" title="列出 Danbooru 上常與它一起出現的 Tag" onClick={() => loadRelated(item.name, relatedOrder)}>
-            相關
-          </button>
-          <button className="ghost" title="請 AI 推測語意相近的 Tag" onClick={() => generateSimilar(item.name)}>
-            相似
-          </button>
-        </div>
-      </article>
-    ));
+  const cards = (items: Candidate[], onRelated: (tag: string) => void) => (
+    <CandidateList
+      items={items}
+      tags={tags}
+      negativeTags={negativeTags}
+      onAdd={addTag}
+      onRelated={onRelated}
+      onSimilar={generateSimilar}
+    />
+  );
 
   return (
     <main>
@@ -392,7 +300,7 @@ export function App() {
               onKeyDown={event => event.key === "Enter" && !event.nativeEvent.isComposing && search()}
               placeholder="輸入一個概念：制服、藍色頭髮、school uniform"
             />
-            <button className="primary" onClick={() => search()}>
+            <button className="primary" disabled={busy} onClick={() => search()}>
               搜尋
             </button>
           </>
@@ -405,7 +313,7 @@ export function App() {
               onKeyDown={event => event.key === "Enter" && !event.nativeEvent.isComposing && describeScene()}
               placeholder="用一句話描述畫面，AI 會拆成多個 Tag：教室裡微笑的藍髮女學生"
             />
-            <button className="primary" onClick={describeScene}>
+            <button className="primary" disabled={busy} onClick={describeScene}>
               生成 Tag
             </button>
           </>
@@ -433,11 +341,13 @@ export function App() {
         <section className="results">
           <div className="panel">
             <div className="panel-title">
-              <h2>候補 Tag</h2>
+              <h2>
+                候補 Tag {localizing > 0 && <small className="base">補上中文資料中…</small>}
+              </h2>
               {candidates[0] && <button onClick={() => rememberMapping(candidates[0].name)}>記住首選對應</button>}
             </div>
             <p>{candidates.length ? "滑鼠指向中文名稱可看說明；中文內容為 AI 推測，請自行確認。" : "搜尋結果會出現在這裡，按「＋ 加入」放進右側的 Tag 清單。"}</p>
-            {cards(candidates)}
+            {cards(candidates, tag => loadRelated(tag, relatedOrder))}
           </div>
           {relatedBase && (
             <div className="panel">
@@ -459,7 +369,7 @@ export function App() {
                 </select>
               </div>
               <p>Danbooru 的統計關聯結果，與 AI 語意推測不同。</p>
-              {cards(related)}
+              {cards(related, tag => loadRelated(tag, relatedOrder))}
             </div>
           )}
           {similarBase && (
@@ -470,7 +380,7 @@ export function App() {
                 </h2>
               </div>
               <p>由目前選擇的 AI 推測，並已驗證為 Danbooru 上存在的 Tag。</p>
-              {cards(similar)}
+              {cards(similar, tag => loadRelated(tag, relatedOrder))}
             </div>
           )}
         </section>
@@ -484,43 +394,13 @@ export function App() {
         />
       </div>
       {showSettings && settings && (
-        <div className="modal">
-          <form onSubmit={saveSettings}>
-            <div className="modal-head">
-              <h2>設定</h2>
-              <button type="button" onClick={() => setShowSettings(false)}>
-                ×
-              </button>
-            </div>
-            <label>
-              AI 供應商
-              <select name="provider" defaultValue={settings.inference_provider}>
-                <option value="strata">本機 Strata</option>
-                <option value="gemini">Gemini</option>
-              </select>
-            </label>
-            <label>
-              Strata 位址
-              <input name="strata_endpoint" defaultValue={settings.strata_endpoint} />
-            </label>
-            <label>
-              Strata 模型
-              <input name="strata_model" defaultValue={settings.strata_model} />
-            </label>
-            <label>
-              Gemini 模型
-              <input name="gemini_model" defaultValue={settings.gemini_model} />
-            </label>
-            <p>Gemini 會把本次文字查詢傳送至 Google；本機 Strata 不會。系統不會自動切換供應商。</p>
-            <button>儲存設定</button>
-          </form>
-          <form className="credential" onSubmit={saveGeminiKey}>
-            <h3>Gemini API Key</h3>
-            <p>{settings.gemini_credentials_configured ? "已設定（不會顯示原值）" : "尚未設定"}</p>
-            <input name="gemini_key" type="password" placeholder="貼上新的 API Key" required />
-            <button>儲存到 Windows Credential Manager</button>
-          </form>
-        </div>
+        <SettingsModal
+          settings={settings}
+          onClose={() => setShowSettings(false)}
+          onSettings={setSettings}
+          onRestored={reloadActiveList}
+          setMessage={setMessage}
+        />
       )}
     </main>
   );

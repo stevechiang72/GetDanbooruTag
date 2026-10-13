@@ -11,7 +11,7 @@ import re
 import struct
 import zlib
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from .prompt_text import WEIGHT_MAX, WEIGHT_MIN
 
@@ -23,7 +23,7 @@ BRACKET_WEIGHT = 0.9
 
 @dataclass
 class ExtractedPrompt:
-    source: str  # "comfyui" or "a1111"
+    source: Literal["comfyui", "a1111"]
     positive: str
     negative: str
 
