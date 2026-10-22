@@ -20,8 +20,8 @@ if not exist "frontend\dist\index.html" (
   call npm run build || goto :error
   cd ..
 )
-start "Danbooru Tag Explorer" http://127.0.0.1:8765
-.venv\Scripts\python.exe -m uvicorn --factory backend.app.main:create_default_app --host 127.0.0.1 --port 8765
+start "Danbooru Tag Explorer" http://127.0.0.1:8766
+.venv\Scripts\python.exe -m uvicorn --factory backend.app.main:create_default_app --host 127.0.0.1 --port 8766
 goto :end
 :error
 echo.

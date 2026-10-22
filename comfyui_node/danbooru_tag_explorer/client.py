@@ -5,7 +5,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-DEFAULT_BASE_URL = "http://127.0.0.1:8765"
+DEFAULT_BASE_URL = "http://127.0.0.1:8766"
 
 
 def fetch_prompts(base_url, preset, list_names, timeout=10):

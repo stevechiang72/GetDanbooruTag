@@ -6,7 +6,7 @@
 
 1. 把整個 `danbooru_tag_explorer` 資料夾複製（或建立符號連結）到 `ComfyUI/custom_nodes/`。
 2. 重新啟動 ComfyUI。節點在 **Danbooru Tag Explorer → Danbooru Tag List**。
-3. 使用前先執行本專案的 `start.cmd`，讓 `http://127.0.0.1:8765` 在執行中。
+3. 使用前先執行本專案的 `start.cmd`，讓 `http://127.0.0.1:8766` 在執行中。
 
 節點只用 Python 標準函式庫，不需要安裝額外套件。
 
@@ -14,7 +14,7 @@
 
 | 輸入 | 說明 |
 | --- | --- |
-| `base_url` | Tag Explorer 的位址，預設 `http://127.0.0.1:8765`。 |
+| `base_url` | Tag Explorer 的位址，預設 `http://127.0.0.1:8766`。 |
 | `preset` | Prompt 預設名稱（在 Tag Explorer 裡按「另存」建立）。留空使用預設選項。 |
 | `tag_lists` | 每行一個 Tag 清單名稱，多行會依序合併。留空使用目前作用中的清單。 |
 

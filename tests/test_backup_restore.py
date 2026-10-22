@@ -128,7 +128,7 @@ def test_the_default_app_only_answers_requests_addressed_to_this_machine():
     default = TestClient(create_default_app())
 
     assert default.get("/api/settings", headers={"host": "evil.example"}).status_code == 400
-    assert default.get("/api/settings", headers={"host": "127.0.0.1:8765"}).status_code == 200
+    assert default.get("/api/settings", headers={"host": "127.0.0.1:8766"}).status_code == 200
     assert default.get("/api/settings", headers={"host": "localhost:5173"}).status_code == 200
 
 

@@ -11,8 +11,8 @@ Windows-only project (Credential Manager, `start.cmd`). Run from the repo root.
 - Backend tests: `.\.venv\Scripts\python.exe -m pytest`. `tests/conftest.py` points `LOCALAPPDATA` at a temp directory before anything is imported, so the tests never touch your real database. Lint: `.\.venv\Scripts\ruff.exe check .` (unused and undefined names only); type check: `.\.venv\Scripts\mypy.exe` (config in `mypy.ini`).
 - Single test: `.\.venv\Scripts\python.exe -m pytest tests/test_search_api.py::test_direct_results_return_immediately_with_pending_localizations -q`
 - Frontend check + bundle: `cd frontend; npm run build` (`tsc -b` strict check, then Vite). Frontend unit tests: `cd frontend; npm test` (vitest, `src/*.test.ts`). Python checks: `ruff check .` (unused/undefined names) and `mypy` (config in `mypy.ini`). There is no formatter.
-- Run the app: `start.cmd` (serves `frontend/dist` from FastAPI on `127.0.0.1:8765`; it rebuilds `dist` when anything under `frontend/src` is newer).
-- Frontend dev: `cd frontend; npm run dev` (Vite proxies `/api` to `127.0.0.1:8765`, so run uvicorn separately: `.\.venv\Scripts\python.exe -m uvicorn --factory backend.app.main:create_default_app --port 8765`).
+- Run the app: `start.cmd` (serves `frontend/dist` from FastAPI on `127.0.0.1:8766`; it rebuilds `dist` when anything under `frontend/src` is newer).
+- Frontend dev: `cd frontend; npm run dev` (Vite proxies `/api` to `127.0.0.1:8766`, so run uvicorn separately: `.\.venv\Scripts\python.exe -m uvicorn --factory backend.app.main:create_default_app --port 8766`).
 
 ## Architecture
 
