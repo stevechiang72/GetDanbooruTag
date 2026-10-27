@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { isAbort, replaceAbort, request } from "./api";
+import { createSerialQueue, isAbort, replaceAbort, request } from "./api";
 import { CandidateList } from "./CandidateList";
 import { SettingsModal } from "./SettingsModal";
 import { TagListPanel } from "./TagListPanel";
@@ -61,7 +61,7 @@ export function App() {
   const searchAbort = useRef<AbortController | null>(null);
   const relatedAbort = useRef<AbortController | null>(null);
   const similarAbort = useRef<AbortController | null>(null);
-  const localizationQueue = useRef<Promise<void>>(Promise.resolve());
+  const [enqueueLocalization] = useState(createSerialQueue);
 
   useEffect(() => {
     reloadActiveList().catch(() => setMessage("無法讀取 Tag 清單。"));
@@ -87,16 +87,15 @@ export function App() {
     if (!pending.length) return;
     setLocalizing(count => count + 1);
     try {
-      let data: LocalizationsPayload | undefined;
-      const job = localizationQueue.current.then(async () => {
-        data = await request<LocalizationsPayload>("/api/localizations", {
-          method: "POST",
-          body: JSON.stringify({ tags: pending, refresh: false }),
-        });
-      });
-      localizationQueue.current = job.catch(() => undefined);
-      await job;
-      const localizationData = data;
+      // 一次只送一個（本機模型一次只能推論一件）；輪到時結果已被新的搜尋取代就不送，免得新搜尋排在舊的後面。
+      const localizationData = await enqueueLocalization(
+        () =>
+          request<LocalizationsPayload>("/api/localizations", {
+            method: "POST",
+            body: JSON.stringify({ tags: pending, refresh: false }),
+          }),
+        isCurrent,
+      );
       if (!localizationData || !isCurrent()) return;
       update(current => mergeLocalizations(current, localizationData.localizations));
       if (localizationData.localization_warning) {
@@ -388,6 +387,7 @@ export function App() {
           tags={tags}
           negativeTags={negativeTags}
           weights={weights}
+          onWeights={setWeights}
           reload={reloadActiveList}
           setMessage={setMessage}
           attempt={attempt}

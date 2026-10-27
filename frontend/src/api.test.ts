@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { describeError, isAbort, replaceAbort, request } from "./api";
+import { createSerialQueue, describeError, isAbort, replaceAbort, request } from "./api";
 
 function respond(status: number, body: unknown) {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body), { status })));
@@ -53,6 +53,52 @@ describe("request", () => {
     vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new DOMException("aborted", "AbortError"))));
     const error = await request("/api/search").catch(caught => caught);
     expect(isAbort(error)).toBe(true);
+  });
+});
+
+describe("createSerialQueue", () => {
+  it("runs tasks one at a time in call order", async () => {
+    const enqueue = createSerialQueue();
+    const events: string[] = [];
+    let release = () => {};
+    const first = enqueue(async () => {
+      events.push("first start");
+      await new Promise<void>(resolve => (release = resolve));
+      events.push("first end");
+      return 1;
+    });
+    const second = enqueue(async () => {
+      events.push("second");
+      return 2;
+    });
+    await Promise.resolve();
+    expect(events).toEqual(["first start"]);
+    release();
+    await expect(Promise.all([first, second])).resolves.toEqual([1, 2]);
+    expect(events).toEqual(["first start", "first end", "second"]);
+  });
+
+  it("skips a task that went stale while it waited", async () => {
+    const enqueue = createSerialQueue();
+    let current = true;
+    let release = () => {};
+    const blocker = enqueue(() => new Promise<void>(resolve => (release = resolve)));
+    const stale = vi.fn(async () => "sent");
+    const skipped = enqueue(stale, () => current);
+    await Promise.resolve();
+    current = false;
+    release();
+    await blocker;
+    await expect(skipped).resolves.toBeUndefined();
+    expect(stale).not.toHaveBeenCalled();
+  });
+
+  it("keeps going after a task fails", async () => {
+    const enqueue = createSerialQueue();
+    const failed = enqueue(async () => Promise.reject(new Error("boom")));
+    const next = enqueue(async () => "ok");
+    await expect(failed).rejects.toThrow("boom");
+    await expect(next).resolves.toBe("ok");
   });
 });
 

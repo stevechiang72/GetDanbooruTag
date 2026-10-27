@@ -45,6 +45,19 @@ export function isAbort(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
 }
 
+/**
+ * Run tasks one at a time in call order. A task whose isCurrent() is false by the time its turn comes
+ * is skipped (resolves to undefined), so work for results the user already left never delays newer work.
+ */
+export function createSerialQueue() {
+  let tail: Promise<unknown> = Promise.resolve();
+  return function enqueue<T>(task: () => Promise<T>, isCurrent: () => boolean = () => true): Promise<T | undefined> {
+    const job = tail.then(() => (isCurrent() ? task() : undefined));
+    tail = job.catch(() => undefined);
+    return job;
+  };
+}
+
 /** Start a new request slot: whatever the slot was still waiting for is cancelled. */
 export function replaceAbort(slot: { current: AbortController | null }): AbortSignal {
   slot.current?.abort();

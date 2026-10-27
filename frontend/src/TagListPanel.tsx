@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { readPref, request, writePref } from "./api";
+import { createSerialQueue, readPref, request, writePref } from "./api";
 
 type Section = "positive" | "negative";
 
@@ -61,6 +61,7 @@ type Props = {
   tags: string[];
   negativeTags: string[];
   weights: Record<string, number>;
+  onWeights: (weights: Record<string, number>) => void;
   reload: () => Promise<void>;
   setMessage: (message: string) => void;
   attempt: (action: () => Promise<void>) => Promise<void>;
@@ -142,7 +143,7 @@ function compactCount(count: number): string {
   return String(count);
 }
 
-export function TagListPanel({ tags, negativeTags, weights, reload, setMessage, attempt }: Props) {
+export function TagListPanel({ tags, negativeTags, weights, onWeights, reload, setMessage, attempt }: Props) {
   const [tagLists, setTagLists] = useState<TagLists | null>(null);
   const [nameEditor, setNameEditor] = useState<NameEditor | null>(null);
   const [mergeIds, setMergeIds] = useState<number[]>([]);
@@ -153,6 +154,13 @@ export function TagListPanel({ tags, negativeTags, weights, reload, setMessage, 
   const importInput = useRef<HTMLInputElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const analysisSequence = useRef(0);
+  const latestWeights = useRef(weights);
+  const weightSequence = useRef(0);
+  const [enqueueWeights] = useState(createSerialQueue);
+
+  useEffect(() => {
+    latestWeights.current = weights;
+  }, [weights]);
 
   useEffect(() => {
     request<TagLists>("/api/tag-lists").then(setTagLists).catch(() => setMessage("無法讀取 Tag 清單列表。"));
@@ -208,23 +216,41 @@ export function TagListPanel({ tags, negativeTags, weights, reload, setMessage, 
   }
 
   function saveWeights(next: Record<string, number>) {
+    // 先更新畫面並記住最新值，連點時下一下才會從這一下的結果算起；請求依序送出，被更新的值取代的就不送。
+    latestWeights.current = next;
+    onWeights(next);
+    const sequence = ++weightSequence.current;
+    const isCurrent = () => sequence === weightSequence.current;
     return attempt(async () => {
-      await request("/api/tag-list/weights", { method: "PUT", body: JSON.stringify({ weights: next }) });
-      await reload();
+      try {
+        const saved = await enqueueWeights(
+          () =>
+            request<{ weights: Record<string, number> }>("/api/tag-list/weights", {
+              method: "PUT",
+              body: JSON.stringify({ weights: next }),
+            }),
+          isCurrent,
+        );
+        if (saved && isCurrent()) onWeights(saved.weights);
+      } catch (error) {
+        // 沒存成功就改回伺服器上的權重，畫面不會顯示一個其實沒保存的值。
+        await reload().catch(() => undefined);
+        throw error;
+      }
     });
   }
 
   function adjustWeight(tag: string, delta: number) {
-    const current = weights[tag] ?? 1;
+    const current = latestWeights.current[tag] ?? 1;
     const next = Math.min(WEIGHT_MAX, Math.max(WEIGHT_MIN, Math.round((current + delta) * 10) / 10));
-    const updated = { ...weights };
+    const updated = { ...latestWeights.current };
     if (next === 1) delete updated[tag];
     else updated[tag] = next;
     return saveWeights(updated);
   }
 
   function resetWeight(tag: string) {
-    const updated = { ...weights };
+    const updated = { ...latestWeights.current };
     delete updated[tag];
     return saveWeights(updated);
   }
