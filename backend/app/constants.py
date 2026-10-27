@@ -8,6 +8,8 @@ LOCALIZATION_WARNING = "中文資料暫時無法產生"
 AI_UNAVAILABLE_DETAIL = "無法連線至目前選擇的 AI 服務。請查看本機錯誤報告。"
 DANBOORU_UNAVAILABLE_DETAIL = "暫時無法連線至 Danbooru，請稍後再試。"
 CATEGORY_LOOKUP_BATCH_SIZE = 100
+# After Danbooru fails, degraded exports skip category lookups this long instead of paying the timeout again.
+CATEGORY_LOOKUP_OUTAGE_PAUSE = 60
 IMAGE_IMPORT_LIMIT_BYTES = 25 * 1024 * 1024
 SCENE_DESCRIPTION_LIMIT = 500
 RARE_TAG_POST_COUNT = 100  # fewer posts than this and Danbooru-trained models rarely know the tag

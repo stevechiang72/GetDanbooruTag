@@ -1,12 +1,17 @@
 from fastapi.testclient import TestClient
 
 from backend.app.errors import DanbooruUnavailable
-from backend.app.main import MemoryCategoryStore, create_app
+from backend.app.exporter import ListExporter
+from backend.app.main import MemoryCategoryStore, MemoryTagListStore, create_app
 from tests.fakes import EmptyGateway, NoopAiProvider
 
 
 class DownGateway(EmptyGateway):
+    def __init__(self):
+        self.verify_calls = 0
+
     def verify_tags(self, names: list[str]):
+        self.verify_calls += 1
         raise DanbooruUnavailable("ConnectError")
 
 
@@ -55,3 +60,48 @@ def test_prompts_endpoint_keeps_working_offline_for_the_comfyui_node():
 
     assert response.status_code == 200
     assert response.json()["positive"] == "long_hair"
+
+
+def test_prompts_endpoint_asks_danbooru_once_during_an_outage_instead_of_on_every_run():
+    gateway = DownGateway()
+    client = TestClient(create_app(danbooru_gateway=gateway, ai_provider=NoopAiProvider()))
+    client.put("/api/tag-list", json={"tags": ["long_hair"]})
+    client.put("/api/tag-list/negative", json={"tags": ["lowres"]})
+    client.put("/api/prompt-presets/grouped", json={"group": True})
+
+    first = client.get("/api/prompts", params={"preset": "grouped"})
+    second = client.get("/api/prompts", params={"preset": "grouped"})
+
+    assert first.json() == second.json() == {"positive": "long_hair", "negative": "lowres", "unresolved": ["long_hair", "lowres"]}
+    assert gateway.verify_calls == 1
+
+
+class FlakyGateway(EmptyGateway):
+    def __init__(self):
+        self.down = True
+        self.verify_calls = 0
+
+    def verify_tags(self, names: list[str]):
+        self.verify_calls += 1
+        if self.down:
+            raise DanbooruUnavailable("ConnectError")
+        return [{"name": name, "category": 4, "post_count": 10} for name in names]
+
+
+def test_category_lookups_resume_once_the_outage_pause_is_over():
+    gateway = FlakyGateway()
+    now = [100.0]
+    exporter = ListExporter(
+        gateway, MemoryCategoryStore(), MemoryTagListStore(), outage_pause=60, clock=lambda: now[0]
+    )
+
+    assert exporter.resolve_categories(["ganyu"]) == {}
+    gateway.down = False
+    now[0] += 59
+    assert exporter.resolve_categories(["ganyu"]) == {}
+    assert gateway.verify_calls == 1
+
+    now[0] += 2
+    assert exporter.resolve_categories(["ganyu"]) == {"ganyu": "character"}
+    assert gateway.verify_calls == 2
+

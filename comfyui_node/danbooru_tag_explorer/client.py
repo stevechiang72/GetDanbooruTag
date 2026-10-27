@@ -8,7 +8,12 @@ import urllib.request
 DEFAULT_BASE_URL = "http://127.0.0.1:8766"
 
 
-def fetch_prompts(base_url, preset, list_names, timeout=10):
+# Longer than the app usually waits when Danbooru hangs on a grouped preset (two 12-second tries, then it stops
+# asking for a minute), so the node still gets the uncategorized prompt instead of failing the run.
+DEFAULT_TIMEOUT = 30
+
+
+def fetch_prompts(base_url, preset, list_names, timeout=DEFAULT_TIMEOUT):
     """Return (positive, negative) for the active list, or for the named lists merged in order."""
     base = (base_url or DEFAULT_BASE_URL).strip().rstrip("/")
     if not base.lower().startswith(("http://", "https://")):

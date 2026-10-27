@@ -3,9 +3,17 @@
 from __future__ import annotations
 
 import logging
+import time
+from collections.abc import Callable
 from typing import Any
 
-from .constants import CATEGORY_GROUP_RANK, CATEGORY_LOOKUP_BATCH_SIZE, DANBOORU_CATEGORIES, SUBJECT_COUNT_TAG
+from .constants import (
+    CATEGORY_GROUP_RANK,
+    CATEGORY_LOOKUP_BATCH_SIZE,
+    CATEGORY_LOOKUP_OUTAGE_PAUSE,
+    DANBOORU_CATEGORIES,
+    SUBJECT_COUNT_TAG,
+)
 from .errors import DanbooruUnavailable
 from .models import ExportParams, ExportResponse
 from .prompt_text import render_prompt
@@ -27,11 +35,21 @@ class ListExporter:
     """Looks tags up on Danbooru (caching their categories) and renders lists as export text."""
 
     def __init__(
-        self, danbooru_gateway: TagGateway, category_store: CategoryStore, tag_list_store: TagListStore
+        self,
+        danbooru_gateway: TagGateway,
+        category_store: CategoryStore,
+        tag_list_store: TagListStore,
+        *,
+        outage_pause: float = CATEGORY_LOOKUP_OUTAGE_PAUSE,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.danbooru_gateway = danbooru_gateway
         self.category_store = category_store
         self.tag_list_store = tag_list_store
+        self._outage_pause = outage_pause
+        self._clock = clock
+        # Until this time resolve_categories does not ask Danbooru (ADR 0009); only the degraded path reads it.
+        self._lookups_paused_until = 0.0
 
     def lookup_tags(self, names: list[str]) -> dict[str, dict[str, Any]]:
         """Ask Danbooru about the tags in batches; tags it does not return are missing, deprecated or empty.
@@ -57,11 +75,15 @@ class ListExporter:
         """Cached Danbooru categories for the tags; tags Danbooru cannot confirm are left out."""
         known = self.category_store.get_categories(tags)
         missing = [tag for tag in tags if tag not in known]
+        if not missing or self._clock() < self._lookups_paused_until:
+            return known
         try:
             looked_up = self.lookup_tags(missing)
         except DanbooruUnavailable as error:
             # Copying a prompt must keep working offline; uncategorized tags are treated as general tags.
+            # The ComfyUI node asks on every run, so stop paying the timeout and retry on each one for a while.
             logger.error("Danbooru category lookup failed: %s", error)
+            self._lookups_paused_until = self._clock() + self._outage_pause
             return known
         for name, info in looked_up.items():
             if info["category"]:
