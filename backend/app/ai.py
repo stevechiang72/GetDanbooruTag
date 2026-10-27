@@ -14,6 +14,18 @@ from .credentials import WindowsCredentialStore
 from .sqlite_store import SqliteStore
 
 SCENE_TAG_LIMIT = 30
+# Greedy decoding on Strata's heavily quantized model can loop on one character until its ~268-token cap cuts the
+# JSON off (structured_output_failed); a mild frequency penalty breaks the loop.
+STRATA_FREQUENCY_PENALTY = 0.5
+
+
+def parse_json_answer(text: str) -> dict[str, Any]:
+    """Parse a model's JSON answer, tolerating the Markdown code fence some models wrap around it."""
+    body = text.strip()
+    if body.startswith("```"):
+        body = body.split("\n", 1)[1] if "\n" in body else ""
+        body = body.rsplit("```", 1)[0]
+    return json.loads(body)
 
 
 class ConfiguredAiProvider:
@@ -26,6 +38,7 @@ class ConfiguredAiProvider:
         self.settings = settings
         self.credentials = credentials
         self._client = client or httpx.Client(timeout=45)
+        self._no_json_object: set[str] = set()
 
     def infer_candidates(self, query: str) -> list[dict[str, Any]]:
         return self._request(query, "將此中文或英文概念轉成可能存在的 Danbooru 英文標籤")
@@ -104,12 +117,12 @@ class ConfiguredAiProvider:
         shape = (
             '{"tags":[{"name":"english_tag"}]}'
             if names_only
-            else '{"tags":[{"name":"english_tag","chinese_name":"簡短中文","description":"一句中文說明"}]}'
+            else '{"tags":[{"name":"english_tag","chinese_name":"簡短繁體中文","description":"一句繁體中文說明"}]}'
         )
         prompt = (
             f"{task}。輸入：{value!r}。只回傳 JSON 物件，格式為 "
             f"{shape}。"
-            f"最多 {limit} 筆；不要臆造說明以外的文字。"
+            f"最多 {limit} 筆；name 一律用底線連接的小寫英文 Danbooru 標籤；不要臆造說明以外的文字。"
         )
         data = self._complete(prompt)
         tags = data.get("tags", []) if isinstance(data, dict) else []
@@ -131,20 +144,29 @@ class ConfiguredAiProvider:
         return self._gemini(prompt, settings)
 
     def _strata(self, prompt: str, settings: dict[str, str]) -> dict[str, Any]:
-        response = self._client.post(
-            f"{settings['strata_endpoint'].rstrip('/')}/v1/chat/completions",
-            json={
-                "model": settings["strata_model"],
-                "stream": False,
-                "temperature": 0,
-                "response_format": {"type": "json_object"},
-                # Strata serves a reasoning model; thinking pushes a 5-tag batch past the client timeout.
-                "chat_template_kwargs": {"enable_thinking": False},
-                "messages": [{"role": "user", "content": prompt}],
-            },
-        )
+        endpoint = settings["strata_endpoint"].rstrip("/")
+        payload: dict[str, Any] = {
+            "model": settings["strata_model"],
+            "stream": False,
+            "temperature": 0,
+            "frequency_penalty": STRATA_FREQUENCY_PENALTY,
+            # Strata serves a reasoning model; thinking pushes a 5-tag batch past the client timeout.
+            "chat_template_kwargs": {"enable_thinking": False},
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        # Other OpenAI-compatible servers (LM Studio) reject json_object; remember that per endpoint and go without.
+        if endpoint not in self._no_json_object:
+            payload["response_format"] = {"type": "json_object"}
+        response = self._client.post(f"{endpoint}/v1/chat/completions", json=payload)
+        # Only a rejection that names the feature means that; a bad model name or an oversized prompt is
+        # also a 400 and must not cost this endpoint its structured output until the next restart.
+        rejected = any(word in response.text for word in ("response_format", "json_object"))
+        if response.status_code == 400 and "response_format" in payload and rejected:
+            self._no_json_object.add(endpoint)
+            del payload["response_format"]
+            response = self._client.post(f"{endpoint}/v1/chat/completions", json=payload)
         response.raise_for_status()
-        return json.loads(response.json()["choices"][0]["message"]["content"])
+        return parse_json_answer(response.json()["choices"][0]["message"]["content"])
 
     def _gemini(self, prompt: str, settings: dict[str, str]) -> dict[str, Any]:
         api_key = self.credentials.get_secret("gemini_api_key")
@@ -157,7 +179,7 @@ class ConfiguredAiProvider:
         )
         response.raise_for_status()
         text = response.json()["candidates"][0]["content"]["parts"][0]["text"]
-        return json.loads(text)
+        return parse_json_answer(text)
 
 
 class CachingAiProvider:

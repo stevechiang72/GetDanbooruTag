@@ -86,7 +86,53 @@ def test_strata_uses_openai_compatible_chat_completions():
     sent = json.loads(requests[0].content)
     assert sent["model"] == "qwen3.8-flash-next-coder-iq1_m"
     assert sent["response_format"] == {"type": "json_object"}
+    assert sent["frequency_penalty"] > 0
     assert sent["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_strata_retries_without_json_object_when_the_server_rejects_it_and_unwraps_code_fences():
+    sent: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        if "response_format" in body:
+            return httpx.Response(400, json={"error": "'response_format.type' must be 'json_schema' or 'text'"})
+        fenced = '```json\n{"tags": [{"name": "blue_eyes"}]}\n```'
+        return httpx.Response(200, json={"choices": [{"message": {"content": fenced}}]})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    provider = ConfiguredAiProvider(StrataSettings(), NoCredentials(), client=client)
+
+    assert [item["name"] for item in provider.infer_candidates("藍色眼睛")] == ["blue_eyes"]
+    assert ["response_format" in body for body in sent] == [True, False]
+
+    provider.infer_candidates("藍色眼睛")
+    assert ["response_format" in body for body in sent] == [True, False, False]
+
+
+def test_an_unrelated_bad_request_keeps_asking_for_json_object():
+    sent: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(400, json={"error": "model 'missing' not found"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    provider = ConfiguredAiProvider(StrataSettings(), NoCredentials(), client=client)
+
+    for _ in range(2):
+        with pytest.raises(httpx.HTTPStatusError):
+            provider.infer_candidates("藍色眼睛")
+    assert ["response_format" in body for body in sent] == [True, True]
+
+
+def test_a_real_server_error_is_not_retried_or_swallowed():
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(500)))
+    provider = ConfiguredAiProvider(StrataSettings(), NoCredentials(), client=client)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        provider.infer_candidates("藍色眼睛")
 
 
 def test_connection_check_uses_the_selected_provider_and_raises_on_failure():
