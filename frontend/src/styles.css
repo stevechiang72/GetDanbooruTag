@@ -271,6 +271,9 @@ input, select {
   border-inline-start: 1px solid var(--line);
   background: var(--panel);
 }
+/* The tray scrolls as a whole; its sections must keep their full height instead of shrinking
+   (a section with its own min-block-size would otherwise be squeezed and spill over the next one). */
+.taglist > * { flex-shrink: 0; }
 .tray-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .tray-head h2 { margin: 0; font-size: 1.15rem; }
 .tray-head h2 span { color: var(--accent-2); }
