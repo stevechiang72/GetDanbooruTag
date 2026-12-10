@@ -330,6 +330,13 @@ input, select {
 .pick-name small { font-size: .66rem; color: #a7b2c6; font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
 .pick-name em { font-style: normal; font-size: .65rem; padding: 0 .25rem; border-radius: 4px; background: #3a3020; color: #e6c37a; }
 .pick-weight-badge { font-size: .7rem; color: #ffd479; }
+/* 拖曳排序：被拖的那顆變淡；放在目標前面時亮線在它的左上，後面時在右下（排成一列或一欄都看得懂）。 */
+.pick[draggable="true"] .pick-name { cursor: grab; }
+.pick[draggable="true"] .pick-name:active { cursor: grabbing; }
+.pick[data-dragging] { opacity: .4; }
+.pick[data-drop="before"] { box-shadow: -3px -3px 0 -1px var(--accent-2); }
+.pick[data-drop="after"] { box-shadow: 3px 3px 0 -1px var(--accent-2); }
+.order-hint { margin: 0 0 .35rem; font-size: .72rem; color: var(--muted); }
 @media (hover: hover) { .pick-name:hover { background: #ffffff14; text-decoration: line-through; } }
 .pick-tools { display: inline-flex; align-items: center; border-inline-start: 1px solid #ffffff1a; }
 .pick-tools button { background: none; padding: 0 .35rem; font-size: .85rem; color: #c5cede; border-radius: 0; }
@@ -417,5 +424,7 @@ input, select {
 @media (forced-colors: active) {
   .chip[data-state], .pick-mode label:has(input:checked), .query-mode label:has(input:checked),
   .shelves button[aria-current="page"], .group-filter button[aria-pressed="true"] { outline: 2px solid Highlight; }
+  .pick[data-drop="before"] { border-block-start: 3px solid Highlight; border-inline-start: 3px solid Highlight; }
+  .pick[data-drop="after"] { border-block-end: 3px solid Highlight; border-inline-end: 3px solid Highlight; }
 }
 @media (prefers-reduced-motion: reduce) { .chip { transition: none; } .chip:active { transform: none; } }

@@ -254,6 +254,30 @@ class SqliteStore(CatalogStoreMixin):
                     (section, position, list_id, tag),
                 )
 
+    def move_tag(self, tag: str, before: str | None) -> None:
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            list_id = self._active_list_id(connection)
+            rows = [
+                (row["tag"], row["section"], row["weight"])
+                for row in connection.execute(
+                    "SELECT tag, section, weight FROM tag_list_items WHERE list_id = ? ORDER BY position", (list_id,)
+                )
+            ]
+            sections = {name: section for name, section, _ in rows}
+            if tag not in sections or before == tag or (before is not None and sections.get(before) != sections[tag]):
+                return
+            moved = next(row for row in rows if row[0] == tag)
+            rows.remove(moved)
+            # Positions are one sequence per list, so the section's end is the end of the whole list.
+            index = next(i for i, row in enumerate(rows) if row[0] == before) if before is not None else len(rows)
+            rows.insert(index, moved)
+            connection.execute("DELETE FROM tag_list_items WHERE list_id = ?", (list_id,))
+            connection.executemany(
+                "INSERT INTO tag_list_items(list_id, position, tag, section, weight) VALUES (?, ?, ?, ?, ?)",
+                [(list_id, position, name, section, weight) for position, (name, section, weight) in enumerate(rows)],
+            )
+
     def replace_active(self, tags: list[str], negative_tags: list[str], weights: dict[str, float]) -> None:
         positive = list(dict.fromkeys(tag.strip() for tag in tags if tag.strip()))
         negative = [

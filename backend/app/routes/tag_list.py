@@ -15,6 +15,7 @@ from ..models import (
     ActiveListResponse,
     ActiveListRequest,
     AddTagRequest,
+    MoveTagRequest,
     RemoveTagRequest,
     AnalysisResponse,
     ExportParams,
@@ -64,6 +65,16 @@ def register(
     def remove_tag_from_list(request: RemoveTagRequest) -> ActiveListResponse:
         """Take one tag out of the active list in one step, so quick toggling never loses another change."""
         tag_list_store.remove_tag(request.tag)
+        return ActiveListResponse(
+            tags=tag_list_store.get_tags("positive"),
+            negative_tags=tag_list_store.get_tags("negative"),
+            weights=tag_list_store.get_weights(),
+        )
+
+    @app.post("/api/tag-list/items/move", response_model=ActiveListResponse)
+    def move_tag_in_list(request: MoveTagRequest) -> ActiveListResponse:
+        """Reorder one tag within its section (drag and drop in the tray); earlier tags count more in a prompt."""
+        tag_list_store.move_tag(request.tag, request.before)
         return ActiveListResponse(
             tags=tag_list_store.get_tags("positive"),
             negative_tags=tag_list_store.get_tags("negative"),

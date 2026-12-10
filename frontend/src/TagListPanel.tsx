@@ -1,12 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { createSerialQueue, readPref, request, writePref } from "./api";
 import { groupHue, groupLabel, groupTags } from "./groups";
+import { anchorFor } from "./listOrder";
 import { compactCount } from "./TagChip";
 import type { Section, TagGroup } from "./types";
 
 type TagListInfo = { id: number; name: string; count: number };
 
 type TagLists = { lists: TagListInfo[]; active_id: number };
+
+/** 拖曳中的 Tag 與它能放的範圍（同一區；依分類排列時再限同一類）。 */
+type Dragging = { tag: string; scope: string };
+
+type DropTarget = { tag: string; side: "before" | "after" };
 
 type NameEditor = { mode: "create" | "rename" | "preset"; name: string };
 
@@ -73,6 +79,8 @@ type Props = {
   onRemove: (tag: string) => void;
   /** 清空正向與負面 Tag 重新開始（可以從訊息列復原）。 */
   onClear: () => void;
+  /** 在同一區內把 tag 移到 before 前面（null 是移到最後）。 */
+  onMove: (tag: string, before: string | null) => void;
   onShowNext: (tag: string) => void;
   canShowNext: boolean;
   onWeights: (weights: Record<string, number>) => void;
@@ -162,6 +170,7 @@ export function TagListPanel({
   labelOf,
   onRemove,
   onClear,
+  onMove,
   onShowNext,
   canShowNext,
   onWeights,
@@ -182,6 +191,23 @@ export function TagListPanel({
   const latestWeights = useRef(weights);
   const weightSequence = useRef(0);
   const [enqueueWeights] = useState(createSerialQueue);
+  const [dragging, setDragging] = useState<Dragging | null>(null);
+  // 拖放事件可能比重新繪製還快，判斷時讀 ref 而不是上一次繪製時的狀態。
+  const draggingRef = useRef<Dragging | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const tagItems = useRef<HTMLDivElement>(null);
+  const refocus = useRef<string | null>(null);
+
+  // 用鍵盤移動後焦點留在同一顆 Tag 上（重新排列 DOM 時瀏覽器會讓它失去焦點）。
+  useEffect(() => {
+    const tag = refocus.current;
+    refocus.current = null;
+    if (!tag) return;
+    const target = [...(tagItems.current?.parentElement?.querySelectorAll<HTMLElement>(".pick") ?? [])].find(
+      item => item.dataset.tag === tag,
+    );
+    target?.querySelector<HTMLButtonElement>(".pick-name")?.focus();
+  }, [tags, negativeTags]);
 
   useEffect(() => {
     latestWeights.current = weights;
@@ -218,8 +244,8 @@ export function TagListPanel({
       window.clearTimeout(timer);
       window.clearTimeout(retryTimer);
     };
-    // 內容沒變（例如只調整權重）時不必再查一次 Danbooru，所以用內容而非陣列本身當依賴。
-  }, [tags.join("|"), negativeTags.join("|")]);
+    // 內容沒變（只調整權重或順序）時不必再查一次 Danbooru，所以用排序後的內容而非陣列本身當依賴。
+  }, [[...tags].sort().join("|"), [...negativeTags].sort().join("|")]);
 
   const analysisByName = new Map((analysis?.tags ?? []).map(item => [item.name, item]));
   const activeList = tagLists?.lists.find(item => item.id === tagLists.active_id);
@@ -407,8 +433,32 @@ export function TagListPanel({
     });
   }
 
-  /** 已選的 Tag 也是一顆顆按鈕：點名稱移除，滑鼠移上去可調權重或找相似 Tag。 */
-  const picks = (items: string[]) => (
+  function endDrag() {
+    draggingRef.current = null;
+    setDragging(null);
+    setDropTarget(null);
+  }
+
+  /** 拖到 tag 上時放在哪一邊：和一般排序清單一樣，往前拖放在前面、往後拖放在後面（排成一列或一欄都一樣）。 */
+  function dropSide(tag: string, scope: string, section: string[]): DropTarget["side"] | null {
+    const current = draggingRef.current;
+    if (!current || current.scope !== scope || current.tag === tag) return null;
+    return section.indexOf(tag) < section.indexOf(current.tag) ? "before" : "after";
+  }
+
+  /** 鍵盤排序：Alt+← 往前、Alt+→ 往後，只在畫面上同一排（同一區、同一類）裡移動。 */
+  function moveByKey(event: React.KeyboardEvent, tag: string, items: string[], section: string[]) {
+    if (!event.altKey || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+    event.preventDefault();
+    const index = items.indexOf(tag);
+    const neighbour = items[event.key === "ArrowLeft" ? index - 1 : index + 1];
+    if (neighbour === undefined) return;
+    refocus.current = tag;
+    onMove(tag, event.key === "ArrowLeft" ? neighbour : anchorFor(section, neighbour, "after"));
+  }
+
+  /** 已選的 Tag 也是一顆顆按鈕：點名稱移除，拖曳調整順序，滑鼠移上去可調權重或找相似 Tag。 */
+  const picks = (items: string[], section: string[], scope: string) => (
     <div className="picks">
       {items.map(tag => {
         const info = analysisByName.get(tag);
@@ -424,16 +474,53 @@ export function TagListPanel({
           <span
             key={tag}
             className="pick"
+            data-tag={tag}
             data-status={info && info.status !== "ok" ? info.status : undefined}
+            data-dragging={dragging?.tag === tag || undefined}
+            data-drop={dropTarget?.tag === tag ? dropTarget.side : undefined}
             style={info ? ({ "--hue": groupHue(info.group, groups) } as React.CSSProperties) : undefined}
+            draggable={items.length > 1}
+            onDragStart={event => {
+              event.dataTransfer.effectAllowed = "move";
+              event.dataTransfer.setData("text/plain", tag);
+              draggingRef.current = { tag, scope };
+              setDragging({ tag, scope });
+            }}
+            onDragEnd={endDrag}
+            onDragOver={event => {
+              const side = dropSide(tag, scope, section);
+              if (!side) return;
+              event.preventDefault();
+              event.dataTransfer.dropEffect = "move";
+              if (dropTarget?.tag !== tag || dropTarget.side !== side) setDropTarget({ tag, side });
+            }}
+            onDragLeave={event => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                setDropTarget(current => (current?.tag === tag ? null : current));
+              }
+            }}
+            onDrop={event => {
+              event.preventDefault();
+              const side = dropSide(tag, scope, section);
+              if (side && draggingRef.current) onMove(draggingRef.current.tag, anchorFor(section, tag, side));
+              endDrag();
+            }}
           >
             <button
               type="button"
               className="pick-name"
-              title={[tag, warning, info?.post_count != null ? `${info.post_count.toLocaleString()} posts` : "", "點一下移除"]
+              title={[
+                tag,
+                warning,
+                info?.post_count != null ? `${info.post_count.toLocaleString()} posts` : "",
+                "點一下移除",
+                items.length > 1 ? "拖曳或按 Alt+←/→ 調整順序" : "",
+              ]
                 .filter(Boolean)
                 .join("\n")}
+              aria-keyshortcuts={items.length > 1 ? "Alt+ArrowLeft Alt+ArrowRight" : undefined}
               onClick={() => onRemove(tag)}
+              onKeyDown={event => moveByKey(event, tag, items, section)}
             >
               <span>{label ?? tag.replaceAll("_", " ")}</span>
               {label && <small>{tag}</small>}
@@ -470,14 +557,14 @@ export function TagListPanel({
   );
 
   /** 開啟「依分類排列」且已有分析結果時分組顯示，順序與分類排序複製的 Prompt 相同；否則照清單原順序。 */
-  const sectionRows = (items: string[]) => {
-    if (!options.group || !analysis) return picks(items);
+  const sectionRows = (items: string[], section: Section) => {
+    if (!options.group || !analysis) return picks(items, items, section);
     return groupTags(items, tag => analysisByName.get(tag)?.group, groups).map(({ key, tags: grouped }) => (
       <div className="tag-group" key={key ?? "pending"}>
         <h4 style={key ? ({ "--hue": groupHue(key, groups) } as React.CSSProperties) : undefined}>
           {key ? groupLabel(key, groups) : "分類中…"} <span>{grouped.length}</span>
         </h4>
-        {picks(grouped)}
+        {picks(grouped, items, `${section}:${key ?? "pending"}`)}
       </div>
     ));
   };
@@ -560,9 +647,14 @@ export function TagListPanel({
           ))}
         </ul>
       )}
-      <div className="tag-items">
+      <div className="tag-items" ref={tagItems}>
+        {tags.length > 1 && (
+          <p className="order-hint">
+            拖曳 Tag 可以調整順序，越前面的影響越大{options.group ? "（依分類排列時在同一類裡調整）" : ""}。
+          </p>
+        )}
         {tags.length ? (
-          sectionRows(tags)
+          sectionRows(tags, "positive")
         ) : (
           <p className="hint">還沒有 Tag。在中間點一下 Tag 就會出現在這裡；點這裡的 Tag 可以移除。</p>
         )}
@@ -572,7 +664,7 @@ export function TagListPanel({
       </h3>
       <div className="tag-items negative">
         {negativeTags.length ? (
-          sectionRows(negativeTags)
+          sectionRows(negativeTags, "negative")
         ) : (
           <p className="hint">不想出現的內容：在 Tag 上按右鍵，或把上方切到「負面」再點選。</p>
         )}

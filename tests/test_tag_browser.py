@@ -211,3 +211,45 @@ def test_sqlite_replace_active_keeps_order_weights_and_other_lists(tmp_path):
     assert store.get_tags_of(first) == ["long_hair"]
     store.replace_active([], [], {})
     assert store.get_tags() == [] and store.get_tags("negative") == [] and store.get_weights() == {}
+
+
+def test_moving_a_tag_reorders_only_its_own_section():
+    store = MemoryTagListStore()
+    client = TestClient(create_app(danbooru_gateway=EmptyGateway(), ai_provider=NoAi(), tag_list_store=store))
+    for tag in ("long_hair", "smile", "blue_eyes"):
+        client.post("/api/tag-list/items", json={"tag": tag})
+    client.post("/api/tag-list/items", json={"tag": "lowres", "section": "negative"})
+    client.put("/api/tag-list/weights", json={"weights": {"blue_eyes": 1.2}})
+
+    to_front = client.post("/api/tag-list/items/move", json={"tag": "blue_eyes", "before": "long_hair"}).json()
+    to_end = client.post("/api/tag-list/items/move", json={"tag": "long_hair"}).json()
+
+    assert to_front == {"tags": ["blue_eyes", "long_hair", "smile"], "negative_tags": ["lowres"], "weights": {"blue_eyes": 1.2}}
+    assert to_end["tags"] == ["blue_eyes", "smile", "long_hair"]
+    # An anchor in the other section, a missing tag or the tag itself changes nothing.
+    for body in ({"tag": "smile", "before": "lowres"}, {"tag": "missing", "before": "smile"}, {"tag": "smile", "before": "smile"}):
+        assert client.post("/api/tag-list/items/move", json=body).json()["tags"] == ["blue_eyes", "smile", "long_hair"]
+
+
+def test_sqlite_move_keeps_sections_weights_and_other_lists(tmp_path):
+    store = SqliteStore(tmp_path / "db.sqlite3")
+    store.add_tag("long_hair")
+    first = store.get_active_id()
+    store.create_list("other")
+    for tag in ("a", "b", "c"):
+        store.add_tag(tag)
+    store.add_tag("bad", "negative")
+    store.add_tag("worse", "negative")
+    store.set_weights({"c": 1.3, "worse": 0.8})
+
+    store.move_tag("c", "a")
+    store.move_tag("worse", "bad")
+    store.move_tag("a", None)
+    store.move_tag("b", "bad")  # other section: ignored
+
+    assert store.get_tags() == ["c", "b", "a"]
+    assert store.get_tags("negative") == ["worse", "bad"]
+    assert store.get_weights() == {"c": 1.3, "worse": 0.8}
+    assert store.get_tags_of(first) == ["long_hair"]
+    store.add_tag("d")
+    assert store.get_tags() == ["c", "b", "a", "d"]

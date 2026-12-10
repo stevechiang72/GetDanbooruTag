@@ -59,6 +59,13 @@ class TagListStore(Protocol):
         """Take a tag out of the active list (either section, with its weight) in one step."""
         ...
 
+    def move_tag(self, tag: str, before: str | None) -> None:
+        """Move a tag within its section to just before `before`, or to the section's end when None.
+
+        Nothing changes when the tag is missing, or `before` is the tag itself or not in the same section.
+        """
+        ...
+
     def replace_active(self, tags: list[str], negative_tags: list[str], weights: dict[str, float]) -> None:
         """Replace the whole active list (both sections and weights) in one step: clearing it, or undoing that."""
         ...

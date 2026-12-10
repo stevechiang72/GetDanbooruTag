@@ -110,6 +110,12 @@ class RemoveTagRequest(BaseModel):
     tag: str = Field(min_length=1, max_length=200)
 
 
+class MoveTagRequest(BaseModel):
+    tag: str = Field(min_length=1, max_length=200)
+    # The tag it should now sit in front of (same section); None moves it to the end of its section.
+    before: str | None = Field(default=None, min_length=1, max_length=200)
+
+
 class ActiveListRequest(BaseModel):
     tags: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(max_length=2000)
     negative_tags: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(max_length=2000)

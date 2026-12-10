@@ -5,6 +5,7 @@ import { SettingsModal } from "./SettingsModal";
 import { ChipGrid } from "./TagChip";
 import { TagListPanel } from "./TagListPanel";
 import { filterByGroup, groupCounts, groupHue, groupLabel } from "./groups";
+import { moveBefore } from "./listOrder";
 import { databaseSummary, isDatabaseBusy } from "./tagDatabase";
 import { PROVIDER_NAMES } from "./types";
 import type { Candidate, ChipSection, Provider, Section, Settings, Shelf, TagDatabaseStatus, TagGroup } from "./types";
@@ -391,21 +392,37 @@ export function App() {
     setList({ tags: positive.tags, negative_tags: negative.tags, weights: weighted.weights });
   }
 
-  /** 一次換掉整份清單（清空或復原）：畫面先變，請求和其他清單變更一樣依序送出。 */
-  function replaceList(next: ActiveList) {
-    setList(next);
+  /** 畫面已先改好後送出清單變更：依序送出，只採用最後一個請求的結果；失敗就改回伺服器上的清單。 */
+  function sendList(call: () => Promise<ActiveList>) {
     const sequence = ++listSequence.current;
     void attempt(async () => {
       try {
-        const state = await enqueueList(() =>
-          request<ActiveList>("/api/tag-list/state", { method: "PUT", body: JSON.stringify(next) }),
-        );
+        const state = await enqueueList(call);
         if (state && sequence === listSequence.current) setList(state);
       } catch (error) {
         await reloadActiveList().catch(() => undefined);
         throw error;
       }
     });
+  }
+
+  /** 一次換掉整份清單（清空或復原）：畫面先變，請求和其他清單變更一樣依序送出。 */
+  function replaceList(next: ActiveList) {
+    setList(next);
+    sendList(() => request<ActiveList>("/api/tag-list/state", { method: "PUT", body: JSON.stringify(next) }));
+  }
+
+  /** 調整已選 Tag 的順序（同一區內）：移到 before 前面，null 是移到最後。 */
+  function moveTag(tag: string, before: string | null) {
+    setUndo(null);
+    setList(current => ({
+      ...current,
+      tags: moveBefore(current.tags, tag, before),
+      negative_tags: moveBefore(current.negative_tags, tag, before),
+    }));
+    sendList(() =>
+      request<ActiveList>("/api/tag-list/items/move", { method: "POST", body: JSON.stringify({ tag, before }) }),
+    );
   }
 
   function clearList() {
@@ -440,20 +457,11 @@ export function App() {
       if (action === "negative") negative.push(tag);
       return { tags, negative_tags: negative, weights };
     });
-    const sequence = ++listSequence.current;
-    void attempt(async () => {
-      try {
-        const state = await enqueueList(() =>
-          action === "remove"
-            ? request<ActiveList>("/api/tag-list/items/remove", { method: "POST", body: JSON.stringify({ tag }) })
-            : request<ActiveList>("/api/tag-list/items", { method: "POST", body: JSON.stringify({ tag, section: action }) }),
-        );
-        if (state && sequence === listSequence.current) setList(state);
-      } catch (error) {
-        await reloadActiveList().catch(() => undefined);
-        throw error;
-      }
-    });
+    sendList(() =>
+      action === "remove"
+        ? request<ActiveList>("/api/tag-list/items/remove", { method: "POST", body: JSON.stringify({ tag }) })
+        : request<ActiveList>("/api/tag-list/items", { method: "POST", body: JSON.stringify({ tag, section: action }) }),
+    );
   }
 
   function toggle(item: Candidate, section?: Section) {
@@ -715,6 +723,7 @@ export function App() {
           labelOf={labelOf}
           onRemove={tag => changeList(tag, "remove")}
           onClear={clearList}
+          onMove={moveTag}
           onShowNext={tag => void showNext(tag)}
           canShowNext={Boolean(database?.similar_ready) || !offline}
           onWeights={weights => setList(current => ({ ...current, weights }))}

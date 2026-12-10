@@ -45,6 +45,14 @@ class MemoryTagListStore:
                 item[section].remove(tag)
         item["weights"].pop(tag, None)
 
+    def move_tag(self, tag: str, before: str | None) -> None:
+        item = self._lists[self._active]
+        section = next((name for name in ("positive", "negative") if tag in item[name]), None)
+        if section is None or before == tag or (before is not None and before not in item[section]):
+            return
+        item[section].remove(tag)
+        item[section].insert(item[section].index(before) if before is not None else len(item[section]), tag)
+
     def replace_active(self, tags: list[str], negative_tags: list[str], weights: dict[str, float]) -> None:
         positive = list(dict.fromkeys(tags))
         negative = [tag for tag in dict.fromkeys(negative_tags) if tag not in positive]
