@@ -33,6 +33,8 @@ from .constants import (
 )
 from .errors import RelatedTagsOffline, SimilarTagsUnavailable
 from .localization import accepted_localizations
+from .tag_browser import BROWSE_CATEGORIES, BROWSE_MIN_POSTS, PAGE_LABELS, page_title, section_order
+from .tag_group_pages import section_heading
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +56,8 @@ class CatalogStore(Protocol):
     def save_catalog_group_pages(self, pages: list[tuple[str, str]], generation: int) -> int: ...
     def prune_catalog(self, generation: int) -> None: ...
     def similar_catalog_tags(self, tag: str, limit: int = 20) -> list[dict[str, Any]] | None: ...
+    def catalog_group_page_sizes(self, categories: tuple[int, ...], min_posts: int) -> dict[str, int]: ...
+    def catalog_group_page(self, page: str, categories: tuple[int, ...], min_posts: int) -> list[dict[str, Any]]: ...
     def catalog_counts(self) -> dict[str, int]: ...
     def lookup_catalog(self, names: list[str]) -> list[dict[str, Any]]: ...
     def search_catalog(self, query: str, limit: int = 20) -> list[dict[str, Any]]: ...
@@ -248,6 +252,37 @@ class TagDatabaseService:
         if not self._ready or state.get("format") != CATALOG_FORMAT:
             raise SimilarTagsUnavailable()
         return self._store.similar_catalog_tags(tag) or []
+
+    def _browsable(self) -> bool:
+        """The snapshot is complete and has the tag group pages (CATALOG_FORMAT 2 and later)."""
+        return self._ready and self._store.get_catalog_state().get("format") == CATALOG_FORMAT
+
+    def browse_page_sizes(self) -> dict[str, int] | None:
+        """Browsable tags per shelved page id (ADR 0014); None until the snapshot has the pages."""
+        if not self._browsable():
+            return None
+        sizes = self._store.catalog_group_page_sizes(BROWSE_CATEGORIES, BROWSE_MIN_POSTS)
+        return {page: sizes.get(page_title(page), 0) for page in PAGE_LABELS}
+
+    def browse_page(self, page: str) -> list[dict[str, Any]] | None:
+        """One shelved page as sections of tags, in the wiki page's order; None until the snapshot has it."""
+        if not self._browsable():
+            return None
+        sections: dict[str, list[dict[str, Any]]] = {}
+        for row in self._store.catalog_group_page(page_title(page), BROWSE_CATEGORIES, BROWSE_MIN_POSTS):
+            sections.setdefault(row["section"], []).append(
+                {"name": row["name"], "category": row["category"], "post_count": row["post_count"]}
+            )
+        return [
+            {"title": section_heading(section), "tags": tags}
+            for section, tags in sorted(sections.items(), key=lambda item: section_order(item[0]))
+        ]
+
+    def suggest(self, query: str) -> list[dict[str, Any]] | None:
+        """Search-as-you-type from the snapshot alone, never Danbooru or AI; None until it is ready."""
+        if not self._ready:
+            return None
+        return self._store.search_catalog(query, limit=24)
 
     def request_sync(self) -> None:
         with self._lock:

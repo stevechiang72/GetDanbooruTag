@@ -6,7 +6,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 
 from ..constants import (
     LOCALIZATION_BATCH_SIZE,
@@ -24,11 +24,15 @@ from ..models import (
     SearchRequest,
     SearchResponse,
     SimilarTagsRequest,
+    SuggestResponse,
+    TagBrowserPageResponse,
+    TagBrowserResponse,
     TagGroupsResponse,
 )
 from ..errors import RelatedTagsOffline, SimilarTagsUnavailable
 from ..localization import accepted_localizations
-from ..protocols import AiProvider, LocalizationStore, MappingStore, SettingsStore, TagGateway
+from ..protocols import AiProvider, LocalizationStore, MappingStore, SettingsStore, TagBrowser, TagGateway
+from ..tag_browser import PAGE_LABELS, SHELVES
 from ..tag_groups import BROWSABLE_GROUPS, CATALOG, GROUPS, classify
 
 logger = logging.getLogger(__name__)
@@ -53,6 +57,7 @@ def register(
     localization_store: LocalizationStore,
     settings_store: SettingsStore,
     similar_tags: Callable[[str], list[dict[str, Any]]] | None = None,
+    tag_browser: TagBrowser | None = None,
 ) -> None:
     def attach_cached_chinese(
         candidates: list[dict[str, Any]],
@@ -165,6 +170,58 @@ def register(
             ) from None
         enriched, pending = attach_cached_chinese(candidates)
         return SearchResponse(candidates=_with_groups(enriched), localization_pending=pending)
+
+    @app.get("/api/tag-browser", response_model=TagBrowserResponse)
+    def browse_shelves() -> TagBrowserResponse:
+        """Shelves of Danbooru tag group pages (ADR 0014); each also offers its curated 「常用」 tags."""
+        sizes = tag_browser.browse_page_sizes() if tag_browser else None
+        shelves = [
+            {
+                "key": shelf.key,
+                "label": shelf.label,
+                "group": shelf.group,
+                "curated": [group for group in shelf.curated if group in CATALOG],
+                "pages": [
+                    {"id": page, "label": label, "count": sizes[page]}
+                    for page, label in shelf.pages
+                    if sizes and sizes.get(page)
+                ],
+            }
+            for shelf in SHELVES
+        ]
+        return TagBrowserResponse(ready=sizes is not None, shelves=[shelf for shelf in shelves if shelf["curated"] or shelf["pages"]])
+
+    @app.get("/api/tag-browser/pages/{page}", response_model=TagBrowserPageResponse)
+    def browse_page(page: str) -> TagBrowserPageResponse:
+        """One tag group page's sections of tags, with cached Chinese; never AI or Danbooru."""
+        if page not in PAGE_LABELS:
+            raise HTTPException(status_code=404, detail="沒有這個 Tag 群組。")
+        sections = tag_browser.browse_page(page) if tag_browser else None
+        if sections is None:
+            raise HTTPException(
+                status_code=409, detail="Tag 群組要等本機 Tag 資料庫下載（或更新）完成後才能瀏覽，請稍候。"
+            )
+        flat = [{**tag, "source": "tag_group"} for section in sections for tag in section["tags"]]
+        enriched, pending = attach_cached_chinese(flat)
+        by_name = {candidate["name"]: candidate for candidate in _with_groups(enriched)}
+        return TagBrowserPageResponse(
+            id=page,
+            label=PAGE_LABELS[page],
+            sections=[
+                {"title": section["title"], "candidates": [by_name[tag["name"]] for tag in section["tags"]]}
+                for section in sections
+            ],
+            localization_pending=pending,
+        )
+
+    @app.get("/api/suggest", response_model=SuggestResponse)
+    def suggest(q: str = Query(min_length=1, max_length=100)) -> SuggestResponse:
+        """Search-as-you-type from the local Tag Database only: no Danbooru request and never AI."""
+        candidates = tag_browser.suggest(q.strip()) if tag_browser else None
+        if candidates is None:
+            return SuggestResponse(available=False, candidates=[])
+        enriched, _ = attach_cached_chinese(candidates)
+        return SuggestResponse(available=True, candidates=_with_groups(enriched))
 
     @app.get("/api/tag-groups", response_model=TagGroupsResponse)
     def tag_groups() -> TagGroupsResponse:

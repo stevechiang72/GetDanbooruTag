@@ -38,6 +38,13 @@ class MemoryTagListStore:
         if tag not in item[section]:
             item[section].append(tag)
 
+    def remove_tag(self, tag: str) -> None:
+        item = self._lists[self._active]
+        for section in ("positive", "negative"):
+            if tag in item[section]:
+                item[section].remove(tag)
+        item["weights"].pop(tag, None)
+
     def get_weights(self) -> dict[str, float]:
         return self.get_weights_of(self._active)
 

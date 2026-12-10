@@ -32,6 +32,27 @@ class TagGroupsResponse(BaseModel):
     groups: list[dict[str, Any]]
 
 
+class TagBrowserResponse(BaseModel):
+    """Shelves of tag group pages; ready is False (and pages empty) until the Tag Database has them."""
+
+    ready: bool
+    shelves: list[dict[str, Any]]
+
+
+class TagBrowserPageResponse(BaseModel):
+    id: str
+    label: str
+    sections: list[dict[str, Any]]
+    localization_pending: list[str] = Field(default_factory=list)
+
+
+class SuggestResponse(BaseModel):
+    """available is False while the local Tag Database is not ready: then only a full search works."""
+
+    available: bool
+    candidates: list[dict[str, Any]]
+
+
 class LocalizationsRequest(BaseModel):
     tags: list[str] = Field(min_length=1, max_length=LOCALIZATION_REQUEST_LIMIT)
     refresh: bool = False
@@ -83,6 +104,10 @@ class AddTagRequest(BaseModel):
     @classmethod
     def normalize_tag(cls, value: Any) -> Any:
         return value.strip().lower().replace(" ", "_") if isinstance(value, str) else value
+
+
+class RemoveTagRequest(BaseModel):
+    tag: str = Field(min_length=1, max_length=200)
 
 
 class ActiveListResponse(BaseModel):

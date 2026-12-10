@@ -1,0 +1,74 @@
+import { groupHue } from "./groups";
+import type { Candidate, Section, TagGroup } from "./types";
+
+export function compactCount(count: number): string {
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
+  if (count >= 1_000) return `${(count / 1_000).toFixed(count >= 10_000 ? 0 : 1)}k`;
+  return String(count);
+}
+
+function chipTitle(item: Candidate, state: Section | null): string {
+  const lines = [item.name];
+  if (item.description?.trim()) lines.push(item.description.trim());
+  if (item.similarity_reason) lines.push(`依據：${item.similarity_reason}`);
+  if (item.source === "ai_inference") lines.push("AI 推測的候補（已確認是現存的 Danbooru Tag）");
+  if (item.chinese_name && item.localization_source !== "catalog") lines.push("中文為 AI 翻譯");
+  lines.push(
+    state === "positive"
+      ? "已選：再點一下移除"
+      : state === "negative"
+        ? "已列為負面：再點一下移除"
+        : "點一下加入；右鍵加入負面",
+  );
+  return lines.join("\n");
+}
+
+type ChipProps = {
+  item: Candidate;
+  groups: TagGroup[];
+  state: Section | null;
+  onToggle: (item: Candidate, section?: Section) => void;
+};
+
+/** 一個 Tag 就是一顆按鈕：點一下加入或移除，右鍵直接放進負面。 */
+export function TagChip({ item, groups, state, onToggle }: ChipProps) {
+  return (
+    <button
+      type="button"
+      className="chip"
+      data-state={state ?? undefined}
+      data-ai={item.source === "ai_inference" || undefined}
+      aria-pressed={state !== null}
+      title={chipTitle(item, state)}
+      style={item.group ? ({ "--hue": groupHue(item.group, groups) } as React.CSSProperties) : undefined}
+      onClick={() => onToggle(item)}
+      onContextMenu={event => {
+        event.preventDefault();
+        onToggle(item, "negative");
+      }}
+    >
+      <span className="chip-cn">{item.chinese_name?.trim() || item.name.replaceAll("_", " ")}</span>
+      {item.chinese_name?.trim() && <span className="chip-en">{item.name}</span>}
+      {state === "negative" && <span className="chip-flag">負面</span>}
+      {item.source === "ai_inference" && <span className="chip-flag">AI</span>}
+      {item.post_count ? <span className="chip-count">{compactCount(item.post_count)}</span> : null}
+    </button>
+  );
+}
+
+type GridProps = {
+  items: Candidate[];
+  groups: TagGroup[];
+  stateOf: (tag: string) => Section | null;
+  onToggle: (item: Candidate, section?: Section) => void;
+};
+
+export function ChipGrid({ items, groups, stateOf, onToggle }: GridProps) {
+  return (
+    <div className="chips">
+      {items.map(item => (
+        <TagChip key={item.name} item={item} groups={groups} state={stateOf(item.name)} onToggle={onToggle} />
+      ))}
+    </div>
+  );
+}

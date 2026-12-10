@@ -254,6 +254,12 @@ class SqliteStore(CatalogStoreMixin):
                     (section, position, list_id, tag),
                 )
 
+    def remove_tag(self, tag: str) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                "DELETE FROM tag_list_items WHERE list_id = ? AND tag = ?", (self._active_list_id(connection), tag)
+            )
+
     def get_weights(self) -> dict[str, float]:
         return self.get_weights_of(self.get_active_id())
 

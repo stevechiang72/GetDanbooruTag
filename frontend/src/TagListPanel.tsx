@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { createSerialQueue, readPref, request, writePref } from "./api";
 import { groupHue, groupLabel, groupTags } from "./groups";
-import type { TagGroup } from "./types";
-
-type Section = "positive" | "negative";
+import { compactCount } from "./TagChip";
+import type { Section, TagGroup } from "./types";
 
 type TagListInfo = { id: number; name: string; count: number };
 
@@ -18,6 +17,7 @@ type TagAnalysis = {
   group: string;
   post_count: number | null;
   status: "ok" | "rare" | "unknown";
+  chinese_name?: string | null;
 };
 
 type Analysis = {
@@ -65,6 +65,14 @@ type Props = {
   tags: string[];
   negativeTags: string[];
   weights: Record<string, number>;
+  /** 中間的 Tag 被點選時加入哪一區。 */
+  mode: Section;
+  onMode: (mode: Section) => void;
+  /** 已知的中文名稱（搜尋或瀏覽時看過的 Tag）。 */
+  labelOf: (tag: string) => string | undefined;
+  onRemove: (tag: string) => void;
+  onShowNext: (tag: string) => void;
+  canShowNext: boolean;
   onWeights: (weights: Record<string, number>) => void;
   reload: () => Promise<void>;
   setMessage: (message: string) => void;
@@ -142,13 +150,22 @@ function fromPresetOptions(options: Preset["options"]): PromptOptions {
   };
 }
 
-function compactCount(count: number): string {
-  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
-  if (count >= 1_000) return `${(count / 1_000).toFixed(count >= 10_000 ? 0 : 1)}k`;
-  return String(count);
-}
-
-export function TagListPanel({ groups, tags, negativeTags, weights, onWeights, reload, setMessage, attempt }: Props) {
+export function TagListPanel({
+  groups,
+  tags,
+  negativeTags,
+  weights,
+  mode,
+  onMode,
+  labelOf,
+  onRemove,
+  onShowNext,
+  canShowNext,
+  onWeights,
+  reload,
+  setMessage,
+  attempt,
+}: Props) {
   const [tagLists, setTagLists] = useState<TagLists | null>(null);
   const [nameEditor, setNameEditor] = useState<NameEditor | null>(null);
   const [mergeIds, setMergeIds] = useState<number[]>([]);
@@ -208,16 +225,6 @@ export function TagListPanel({ groups, tags, negativeTags, weights, onWeights, r
     const next = { ...options, ...patch };
     setOptions(next);
     writePref("promptOptions", JSON.stringify(next));
-  }
-
-  function replaceSection(section: Section, nextTags: string[]) {
-    return attempt(async () => {
-      await request(section === "positive" ? "/api/tag-list" : "/api/tag-list/negative", {
-        method: "PUT",
-        body: JSON.stringify({ tags: nextTags }),
-      });
-      await reload();
-    });
   }
 
   function saveWeights(next: Record<string, number>) {
@@ -397,49 +404,77 @@ export function TagListPanel({ groups, tags, negativeTags, weights, onWeights, r
     });
   }
 
-  const rows = (items: string[], section: Section) =>
-    items.map(tag => {
-      const info = analysisByName.get(tag);
-      const weight = weights[tag];
-      const tooltip =
-        info?.status === "unknown"
-          ? "查無此 Tag：可能已棄用、沒有貼文，或暫時無法連線 Danbooru。"
-          : info?.status === "rare"
-            ? `貼文數少於 ${analysis?.rare_threshold}，Danbooru 系模型可能不認得。`
-            : undefined;
-      return (
-        <div key={tag} className={info && info.status !== "ok" ? `tag-row ${info.status}` : "tag-row"} title={tooltip}>
-          <code>{tag}</code>
-          <span className="tag-meta">
-            {info?.status === "unknown" && <em>查無</em>}
-            {info?.status === "rare" && <em>冷門</em>}
-            {info && info.post_count !== null && <small>{compactCount(info.post_count)}</small>}
-          </span>
-          <span className="weight">
-            <button title="降低權重" onClick={() => adjustWeight(tag, -WEIGHT_STEP)}>
-              −
+  /** 已選的 Tag 也是一顆顆按鈕：點名稱移除，滑鼠移上去可調權重或找相似 Tag。 */
+  const picks = (items: string[]) => (
+    <div className="picks">
+      {items.map(tag => {
+        const info = analysisByName.get(tag);
+        const weight = weights[tag];
+        const label = labelOf(tag) ?? info?.chinese_name ?? undefined;
+        const warning =
+          info?.status === "unknown"
+            ? "查無此 Tag：可能已棄用、沒有貼文，或暫時無法連線 Danbooru。"
+            : info?.status === "rare"
+              ? `貼文數少於 ${analysis?.rare_threshold}，Danbooru 系模型可能不認得。`
+              : "";
+        return (
+          <span
+            key={tag}
+            className="pick"
+            data-status={info && info.status !== "ok" ? info.status : undefined}
+            style={info ? ({ "--hue": groupHue(info.group, groups) } as React.CSSProperties) : undefined}
+          >
+            <button
+              type="button"
+              className="pick-name"
+              title={[tag, warning, info?.post_count != null ? `${info.post_count.toLocaleString()} posts` : "", "點一下移除"]
+                .filter(Boolean)
+                .join("\n")}
+              onClick={() => onRemove(tag)}
+            >
+              <span>{label ?? tag.replaceAll("_", " ")}</span>
+              {label && <small>{tag}</small>}
+              {info?.status === "unknown" && <em>查無</em>}
+              {info?.status === "rare" && <em>冷門</em>}
+              {weight !== undefined && <b className="pick-weight-badge">{weight}</b>}
             </button>
-            <b title="點一下還原為 1" className={weight ? "set" : ""} onClick={() => weight && resetWeight(tag)}>
-              {weight ?? 1}
-            </b>
-            <button title="提高權重" onClick={() => adjustWeight(tag, WEIGHT_STEP)}>
-              ＋
-            </button>
+            <span className="pick-tools">
+              <button type="button" title="降低權重" aria-label={`降低 ${tag} 的權重`} onClick={() => adjustWeight(tag, -WEIGHT_STEP)}>
+                −
+              </button>
+              <button
+                type="button"
+                className="pick-weight"
+                title="權重；點一下還原為 1"
+                aria-label={`${tag} 的權重 ${weight ?? 1}，點一下還原`}
+                onClick={() => weight !== undefined && resetWeight(tag)}
+              >
+                {weight ?? 1}
+              </button>
+              <button type="button" title="提高權重" aria-label={`提高 ${tag} 的權重`} onClick={() => adjustWeight(tag, WEIGHT_STEP)}>
+                ＋
+              </button>
+              {canShowNext && (
+                <button type="button" title="找接著可以選的 Tag" aria-label={`找與 ${tag} 相似的 Tag`} onClick={() => onShowNext(tag)}>
+                  ≈
+                </button>
+              )}
+            </span>
           </span>
-          <button onClick={() => replaceSection(section, items.filter(item => item !== tag))}>×</button>
-        </div>
-      );
-    });
+        );
+      })}
+    </div>
+  );
 
   /** 開啟「依分類排列」且已有分析結果時分組顯示，順序與分類排序複製的 Prompt 相同；否則照清單原順序。 */
-  const sectionRows = (items: string[], section: Section) => {
-    if (!options.group || !analysis) return rows(items, section);
+  const sectionRows = (items: string[]) => {
+    if (!options.group || !analysis) return picks(items);
     return groupTags(items, tag => analysisByName.get(tag)?.group, groups).map(({ key, tags: grouped }) => (
       <div className="tag-group" key={key ?? "pending"}>
         <h4 style={key ? ({ "--hue": groupHue(key, groups) } as React.CSSProperties) : undefined}>
           {key ? groupLabel(key, groups) : "分類中…"} <span>{grouped.length}</span>
         </h4>
-        {rows(grouped, section)}
+        {picks(grouped)}
       </div>
     ));
   };
@@ -473,12 +508,12 @@ export function TagListPanel({ groups, tags, negativeTags, weights, onWeights, r
   );
 
   return (
-    <aside className="taglist">
-      <h2>
-        Tag 清單 <span>{tags.length}</span>
-      </h2>
-      {tagLists && (
-        <div className="list-switcher">
+    <aside className="taglist" aria-label="已選的 Tag">
+      <div className="tray-head">
+        <h2>
+          已選 <span>{tags.length}</span>
+        </h2>
+        {tagLists && (
           <select
             value={tagLists.active_id}
             aria-label="作用中的 Tag 清單"
@@ -490,72 +525,19 @@ export function TagListPanel({ groups, tags, negativeTags, weights, onWeights, r
               </option>
             ))}
           </select>
-          <details className="list-manage">
-            <summary>管理清單</summary>
-            <div className="list-actions">
-              <button onClick={() => setNameEditor({ mode: "create", name: "" })}>新增</button>
-              <button onClick={() => setNameEditor({ mode: "rename", name: activeList?.name ?? "" })}>改名</button>
-              <button onClick={deleteActiveList} disabled={tagLists.lists.length < 2}>
-                刪除
-              </button>
-            </div>
-            {nameEditor?.mode !== "preset" && nameForm}
-            {tagLists.lists.length > 1 && (
-              <div className="merge-copy">
-                <p className="hint">合併複製多組清單：</p>
-                {tagLists.lists.map(item => (
-                  <label key={item.id}>
-                    <input
-                      type="checkbox"
-                      checked={mergeIds.includes(item.id)}
-                      onChange={event =>
-                        setMergeIds(ids => (event.target.checked ? [...ids, item.id] : ids.filter(id => id !== item.id)))
-                      }
-                    />
-                    {item.name} ({item.id === tagLists.active_id ? tags.length : item.count})
-                  </label>
-                ))}
-                <button
-                  disabled={!mergeIds.length}
-                  onClick={() =>
-                    copy(
-                      "prompt",
-                      "positive",
-                      tagLists.lists.map(item => item.id).filter(id => mergeIds.includes(id)),
-                    )
-                  }
-                >
-                  複製合併 Prompt
-                </button>
-                <button
-                  disabled={!mergeIds.length}
-                  onClick={() =>
-                    copy(
-                      "prompt",
-                      "negative",
-                      tagLists.lists.map(item => item.id).filter(id => mergeIds.includes(id)),
-                    )
-                  }
-                >
-                  複製合併負面 Prompt
-                </button>
-              </div>
-            )}
-          </details>
-        </div>
-      )}
-      <div className="copy-primary">
-        <button className="primary" onClick={() => copy("prompt")} disabled={!tags.length}>
-          複製 Prompt
-        </button>
-        <button onClick={() => copy("prompt", "negative")} disabled={!negativeTags.length}>
-          複製負面 Prompt
-        </button>
+        )}
       </div>
-      <label className="group-toggle">
-        <input type="checkbox" checked={options.group} onChange={event => changeOptions({ group: event.target.checked })} />
-        依分類排列（人數→角色→作品→畫師→頭髮…→畫風；複製時也照這個順序）
-      </label>
+      <fieldset className="pick-mode">
+        <legend>點選 Tag 時加入到</legend>
+        <label>
+          <input type="radio" name="pick-mode" checked={mode === "positive"} onChange={() => onMode("positive")} />
+          正向
+        </label>
+        <label>
+          <input type="radio" name="pick-mode" checked={mode === "negative"} onChange={() => onMode("negative")} />
+          負面（不想出現）
+        </label>
+      </fieldset>
       {analysis && analysis.conflicts.length > 0 && (
         <ul className="conflicts" aria-label="可能衝突的 Tag">
           {analysis.conflicts.map(conflict => (
@@ -568,9 +550,9 @@ export function TagListPanel({ groups, tags, negativeTags, weights, onWeights, r
       )}
       <div className="tag-items">
         {tags.length ? (
-          sectionRows(tags, "positive")
+          sectionRows(tags)
         ) : (
-          <p className="hint">還沒有 Tag。搜尋或從「分類瀏覽」挑選後，在候補上按「＋ 加入」。</p>
+          <p className="hint">還沒有 Tag。在中間點一下 Tag 就會出現在這裡；點這裡的 Tag 可以移除。</p>
         )}
       </div>
       <h3 className="negative-title">
@@ -578,11 +560,77 @@ export function TagListPanel({ groups, tags, negativeTags, weights, onWeights, r
       </h3>
       <div className="tag-items negative">
         {negativeTags.length ? (
-          sectionRows(negativeTags, "negative")
+          sectionRows(negativeTags)
         ) : (
-          <p className="hint">不想出現的內容：在候補上按「－ 負面」。</p>
+          <p className="hint">不想出現的內容：在 Tag 上按右鍵，或把上方切到「負面」再點選。</p>
         )}
       </div>
+      <div className="copy-primary">
+        <button className="primary" onClick={() => copy("prompt")} disabled={!tags.length}>
+          複製 Prompt
+        </button>
+        <button onClick={() => copy("prompt", "negative")} disabled={!negativeTags.length}>
+          複製負面 Prompt
+        </button>
+      </div>
+      <label className="group-toggle">
+        <input type="checkbox" checked={options.group} onChange={event => changeOptions({ group: event.target.checked })} />
+        依分類排列（複製時也照這個順序）
+      </label>
+      {tagLists && (
+        <details className="list-manage">
+          <summary>管理清單（新增、改名、合併複製）</summary>
+          <div className="list-actions">
+            <button onClick={() => setNameEditor({ mode: "create", name: "" })}>新增</button>
+            <button onClick={() => setNameEditor({ mode: "rename", name: activeList?.name ?? "" })}>改名</button>
+            <button onClick={deleteActiveList} disabled={tagLists.lists.length < 2}>
+              刪除
+            </button>
+          </div>
+          {nameEditor?.mode !== "preset" && nameForm}
+          {tagLists.lists.length > 1 && (
+            <div className="merge-copy">
+              <p className="hint">合併複製多組清單：</p>
+              {tagLists.lists.map(item => (
+                <label key={item.id}>
+                  <input
+                    type="checkbox"
+                    checked={mergeIds.includes(item.id)}
+                    onChange={event =>
+                      setMergeIds(ids => (event.target.checked ? [...ids, item.id] : ids.filter(id => id !== item.id)))
+                    }
+                  />
+                  {item.name} ({item.id === tagLists.active_id ? tags.length : item.count})
+                </label>
+              ))}
+              <button
+                disabled={!mergeIds.length}
+                onClick={() =>
+                  copy(
+                    "prompt",
+                    "positive",
+                    tagLists.lists.map(item => item.id).filter(id => mergeIds.includes(id)),
+                  )
+                }
+              >
+                複製合併 Prompt
+              </button>
+              <button
+                disabled={!mergeIds.length}
+                onClick={() =>
+                  copy(
+                    "prompt",
+                    "negative",
+                    tagLists.lists.map(item => item.id).filter(id => mergeIds.includes(id)),
+                  )
+                }
+              >
+                複製合併負面 Prompt
+              </button>
+            </div>
+          )}
+        </details>
+      )}
       <details className="output-options">
         <summary>輸出選項與 Prompt 預設</summary>
         <div className="prompt-options">

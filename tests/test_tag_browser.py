@@ -1,0 +1,179 @@
+from fastapi.testclient import TestClient
+
+from backend.app.main import create_app
+from backend.app.memory import MemoryLocalizationStore, MemoryTagListStore
+from backend.app.sqlite_store import SqliteStore
+from backend.app.tag_browser import EXCLUDED_PAGES, SHELVES, section_order
+from backend.app.tag_group_pages import section_heading
+from tests.fakes import EmptyGateway, NoopAiProvider
+from tests.test_tag_database import SimilarDownloader, make
+
+
+def test_every_page_sits_on_one_shelf_and_none_is_also_excluded():
+    pages = [page for shelf in SHELVES for page, _ in shelf.pages]
+
+    assert len(pages) == len(set(pages))
+    assert not set(pages) & EXCLUDED_PAGES
+    assert all(label for shelf in SHELVES for _, label in shelf.pages)
+
+
+def test_section_keys_keep_the_wiki_order_and_lose_their_link_markup():
+    assert section_order("10:Elaborately-tied hair") == 10
+    assert section_order("0:") == 0
+    assert section_heading("1:Covering [[tag_group:body_parts|body parts]]") == "Covering body parts"
+
+
+def test_the_browser_waits_for_a_snapshot_with_tag_group_pages(tmp_path):
+    _, service = make(tmp_path, SimilarDownloader())
+
+    assert service.browse_page_sizes() is None
+    assert service.browse_page("hair_styles") is None
+    assert service.suggest("long") is None
+
+
+def test_a_page_comes_as_ordered_sections_of_popular_general_tags(tmp_path):
+    _, service = make(tmp_path, SimilarDownloader())
+    assert service.sync()
+
+    sections = service.browse_page("hair_styles")
+
+    assert [section["title"] for section in sections] == ["Length and volume", "Tied hair"]
+    tied = [tag["name"] for tag in sections[1]["tags"]]
+    assert tied[:2] == ["twintails", "ponytail"]  # most used first
+    assert "low_twintails" in tied
+    # The "Related tag groups" section is skipped, so hair_ornament is not offered here.
+    assert all(tag["name"] != "hair_ornament" for section in sections for tag in section["tags"])
+    assert service.browse_page_sizes()["hair_styles"] == sum(len(section["tags"]) for section in sections)
+    assert service.browse_page_sizes()["attire"] == 0
+
+
+def test_suggestions_come_from_the_snapshot(tmp_path):
+    _, service = make(tmp_path, SimilarDownloader())
+    assert service.sync()
+
+    assert [tag["name"] for tag in service.suggest("twin")][:1] == ["twintails"]
+
+
+class FakeBrowser:
+    def __init__(self, ready=True):
+        self.ready = ready
+        self.suggested: list[str] = []
+
+    def browse_page_sizes(self):
+        return {"hair_styles": 3} if self.ready else None
+
+    def browse_page(self, page):
+        if not self.ready:
+            return None
+        return [
+            {"title": "Tied hair", "tags": [{"name": "twintails", "category": 0, "post_count": 6000}]},
+            {"title": "Length", "tags": [{"name": "long_hair", "category": 0, "post_count": 9000}]},
+        ]
+
+    def suggest(self, query):
+        self.suggested.append(query)
+        return [{"name": "twintails", "category": 0, "post_count": 6000, "source": "danbooru_direct"}] if self.ready else None
+
+    def similar_tags(self, tag):
+        return []
+
+    def status(self):
+        return {"available": True, "ready": self.ready}
+
+
+class NoAi(NoopAiProvider):
+    def infer_candidates(self, query: str):
+        raise AssertionError("browsing and suggestions never ask AI")
+
+    def localize_tags(self, tags: list[str]):
+        raise AssertionError("browsing and suggestions never ask AI")
+
+
+def build(browser, localization_store=None):
+    return TestClient(
+        create_app(
+            danbooru_gateway=EmptyGateway(),
+            ai_provider=NoAi(),
+            tag_database_service=browser,
+            localization_store=localization_store or MemoryLocalizationStore(),
+        )
+    )
+
+
+def test_shelves_list_pages_once_the_database_has_them():
+    data = build(FakeBrowser()).get("/api/tag-browser").json()
+
+    assert data["ready"] is True
+    hair = next(shelf for shelf in data["shelves"] if shelf["key"] == "hair")
+    assert hair["curated"] == ["hair"]
+    assert hair["pages"] == [{"id": "hair_styles", "label": "髮型", "count": 3}]
+
+
+def test_without_the_database_shelves_offer_only_their_curated_tags():
+    data = build(FakeBrowser(ready=False)).get("/api/tag-browser").json()
+
+    assert data["ready"] is False
+    assert data["shelves"] and all(shelf["pages"] == [] and shelf["curated"] for shelf in data["shelves"])
+
+
+def test_a_page_has_cached_chinese_groups_and_a_pending_list():
+    store = MemoryLocalizationStore()
+    store.save_localizations([{"name": "twintails", "chinese_name": "雙馬尾", "description": ""}], provider="openrouter", model="m")
+
+    response = build(FakeBrowser(), store).get("/api/tag-browser/pages/hair_styles")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["label"] == "髮型"
+    assert [section["title"] for section in data["sections"]] == ["Tied hair", "Length"]
+    first = data["sections"][0]["candidates"][0]
+    assert (first["name"], first["chinese_name"], first["group"], first["source"]) == ("twintails", "雙馬尾", "hair", "tag_group")
+    assert data["localization_pending"] == ["long_hair"]
+
+
+def test_unknown_pages_are_404_and_a_missing_database_is_409():
+    assert build(FakeBrowser()).get("/api/tag-browser/pages/video_game").status_code == 404
+    assert build(FakeBrowser(ready=False)).get("/api/tag-browser/pages/hair_styles").status_code == 409
+
+
+def test_suggestions_are_local_only():
+    browser = FakeBrowser()
+    data = build(browser).get("/api/suggest", params={"q": " twin "}).json()
+
+    assert data["available"] is True
+    assert data["candidates"][0]["name"] == "twintails"
+    assert browser.suggested == ["twin"]
+    assert build(FakeBrowser(ready=False)).get("/api/suggest", params={"q": "twin"}).json() == {
+        "available": False,
+        "candidates": [],
+    }
+
+
+def test_removing_a_tag_takes_it_out_of_either_section_with_its_weight():
+    store = MemoryTagListStore()
+    client = TestClient(create_app(danbooru_gateway=EmptyGateway(), ai_provider=NoAi(), tag_list_store=store))
+    client.post("/api/tag-list/items", json={"tag": "long_hair"})
+    client.post("/api/tag-list/items", json={"tag": "smile"})
+    client.post("/api/tag-list/items", json={"tag": "lowres", "section": "negative"})
+    client.put("/api/tag-list/weights", json={"weights": {"long_hair": 1.2}})
+
+    first = client.post("/api/tag-list/items/remove", json={"tag": "long_hair"}).json()
+    second = client.post("/api/tag-list/items/remove", json={"tag": "lowres"}).json()
+
+    assert first == {"tags": ["smile"], "negative_tags": ["lowres"], "weights": {}}
+    assert second["negative_tags"] == []
+
+
+def test_sqlite_remove_keeps_other_lists_untouched(tmp_path):
+    store = SqliteStore(tmp_path / "db.sqlite3")
+    store.add_tag("long_hair")
+    first = store.get_active_id()
+    store.create_list("other")  # becomes the active list
+    store.add_tag("long_hair")
+    store.set_weights({"long_hair": 1.3})
+
+    store.remove_tag("long_hair")
+    store.remove_tag("never_added")
+
+    assert store.get_tags() == [] and store.get_weights() == {}
+    assert store.get_tags_of(first) == ["long_hair"]

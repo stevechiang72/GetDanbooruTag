@@ -14,6 +14,7 @@ from ..http_helpers import danbooru_required
 from ..models import (
     ActiveListResponse,
     AddTagRequest,
+    RemoveTagRequest,
     AnalysisResponse,
     ExportParams,
     ExportResponse,
@@ -26,11 +27,20 @@ from ..models import (
 )
 from ..png_prompt import extract_prompts, parse_prompt_tags, read_png_text_chunks
 from ..prompt_rules import find_conflicts
-from ..protocols import TagListStore
-from ..tag_groups import classify
+from ..protocols import LocalizationStore, TagListStore
+from ..tag_groups import CATALOG, classify
+
+# The curated short names stand in for tags without a cached Chinese name.
+_CURATED_NAMES = {name: chinese for tags in CATALOG.values() for name, chinese in tags}
 
 
-def register(app: FastAPI, *, tag_list_store: TagListStore, exporter: ListExporter) -> None:
+def register(
+    app: FastAPI,
+    *,
+    tag_list_store: TagListStore,
+    exporter: ListExporter,
+    localization_store: LocalizationStore | None = None,
+) -> None:
     @app.get("/api/tag-list", response_model=TagListResponse)
     def get_tag_list() -> TagListResponse:
         return TagListResponse(tags=tag_list_store.get_tags())
@@ -43,6 +53,16 @@ def register(app: FastAPI, *, tag_list_store: TagListStore, exporter: ListExport
     def add_tag_to_list(request: AddTagRequest) -> ActiveListResponse:
         """Append one tag to a section of the active list and return the whole list's state."""
         tag_list_store.add_tag(request.tag, request.section)
+        return ActiveListResponse(
+            tags=tag_list_store.get_tags("positive"),
+            negative_tags=tag_list_store.get_tags("negative"),
+            weights=tag_list_store.get_weights(),
+        )
+
+    @app.post("/api/tag-list/items/remove", response_model=ActiveListResponse)
+    def remove_tag_from_list(request: RemoveTagRequest) -> ActiveListResponse:
+        """Take one tag out of the active list in one step, so quick toggling never loses another change."""
+        tag_list_store.remove_tag(request.tag)
         return ActiveListResponse(
             tags=tag_list_store.get_tags("positive"),
             negative_tags=tag_list_store.get_tags("negative"),
@@ -130,6 +150,7 @@ def register(app: FastAPI, *, tag_list_store: TagListStore, exporter: ListExport
         ]
         with danbooru_required():
             found = exporter.lookup_tags([tag for tag, _ in entries])
+        cached = localization_store.get_localizations([tag for tag, _ in entries]) if localization_store else {}
         rows: list[dict[str, Any]] = []
         for tag, section in entries:
             info = found.get(tag)
@@ -147,6 +168,7 @@ def register(app: FastAPI, *, tag_list_store: TagListStore, exporter: ListExport
                     "group": classify(tag, category),
                     "post_count": post_count,
                     "status": status,
+                    "chinese_name": cached.get(tag, {}).get("chinese_name") or _CURATED_NAMES.get(tag),
                 }
             )
         return AnalysisResponse(tags=rows, conflicts=find_conflicts(positive), rare_threshold=RARE_TAG_POST_COUNT)

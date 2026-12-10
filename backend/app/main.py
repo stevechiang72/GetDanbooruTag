@@ -74,8 +74,9 @@ def create_app(
         localization_store=localization_store,
         settings_store=settings_store,
         similar_tags=tag_database_service.similar_tags if tag_database_service else None,
+        tag_browser=tag_database_service,
     )
-    tag_list.register(app, tag_list_store=tag_list_store, exporter=exporter)
+    tag_list.register(app, tag_list_store=tag_list_store, exporter=exporter, localization_store=localization_store)
     tag_lists.register(app, tag_list_store=tag_list_store, exporter=exporter)
     prompts.register(app, tag_list_store=tag_list_store, preset_store=preset_store, exporter=exporter)
     tag_database.register(app, service=tag_database_service)

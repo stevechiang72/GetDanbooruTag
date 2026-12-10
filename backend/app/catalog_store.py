@@ -331,6 +331,33 @@ class CatalogStoreMixin:
                     )
         return list(results.values())
 
+    # --- tag browser (ADR 0014) ------------------------------------------------------------------
+
+    def catalog_group_page_sizes(self, categories: tuple[int, ...], min_posts: int) -> dict[str, int]:
+        """Distinct browsable tags on each tag group page, keyed by stored page title."""
+        placeholders = ",".join("?" for _ in categories)
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT m.page, COUNT(DISTINCT m.tag) AS size FROM tag_catalog_group_members m "
+                f"JOIN tag_catalog c ON c.name = m.tag WHERE c.category IN ({placeholders}) AND c.post_count >= ? "
+                "GROUP BY m.page",
+                (*categories, min_posts),
+            ).fetchall()
+        return {row["page"]: row["size"] for row in rows}
+
+    def catalog_group_page(self, page: str, categories: tuple[int, ...], min_posts: int) -> list[dict[str, Any]]:
+        """The browsable tags of one page with their section, each once per section, most used first."""
+        placeholders = ",".join("?" for _ in categories)
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT m.section, c.name, c.category, c.post_count FROM tag_catalog_group_members m "
+                "JOIN tag_catalog c ON c.name = m.tag "
+                f"WHERE m.page = ? AND c.category IN ({placeholders}) AND c.post_count >= ? "
+                "GROUP BY m.section, c.name ORDER BY c.post_count DESC, c.name",
+                (page, *categories, min_posts),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     # --- similar tags (ADR 0013) -----------------------------------------------------------------
 
     def similar_catalog_tags(self, tag: str, limit: int = 20) -> list[dict[str, Any]] | None:

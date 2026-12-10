@@ -27,6 +27,19 @@ class AiProvider(Protocol):
         ...
 
 
+class TagBrowser(Protocol):
+    """Browsing Danbooru's tag group pages and search-as-you-type, from the local Tag Database (ADR 0014).
+
+    Each method answers None while the snapshot is missing or too old to have what it needs.
+    """
+
+    def browse_page_sizes(self) -> dict[str, int] | None: ...
+
+    def browse_page(self, page: str) -> list[dict[str, Any]] | None: ...
+
+    def suggest(self, query: str) -> list[dict[str, Any]] | None: ...
+
+
 class TagListStore(Protocol):
     """Several named lists, exactly one of which is active.
 
@@ -40,6 +53,10 @@ class TagListStore(Protocol):
 
     def add_tag(self, tag: str, section: str = "positive") -> None:
         """Append to the end of the section in one step; a tag in the other section moves over."""
+        ...
+
+    def remove_tag(self, tag: str) -> None:
+        """Take a tag out of the active list (either section, with its weight) in one step."""
         ...
 
     def get_weights(self) -> dict[str, float]: ...

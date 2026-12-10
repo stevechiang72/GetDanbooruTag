@@ -68,5 +68,6 @@ def parse_tag_group_page(body: str) -> list[GroupMember]:
 
 
 def section_heading(section: str) -> str:
-    """The heading part of a stored section key."""
-    return section.split(":", 1)[1] if ":" in section else section
+    """The heading part of a stored section key, without wiki link markup (older snapshots kept it)."""
+    heading = section.split(":", 1)[1] if ":" in section else section
+    return _LINK_TEXT.sub(lambda match: match.group(2) or match.group(1), heading).strip()

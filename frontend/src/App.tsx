@@ -1,18 +1,20 @@
-import { useEffect, useRef, useState } from "react";
-import { createSerialQueue, isAbort, replaceAbort, request } from "./api";
-import { CandidateList } from "./CandidateList";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createSerialQueue, isAbort, readPref, replaceAbort, request, writePref } from "./api";
+import { BrowserNav, type Place } from "./BrowserNav";
 import { SettingsModal } from "./SettingsModal";
+import { ChipGrid } from "./TagChip";
 import { TagListPanel } from "./TagListPanel";
-import { groupLabel } from "./groups";
+import { filterByGroup, groupCounts, groupHue, groupLabel } from "./groups";
 import { databaseSummary, isDatabaseBusy } from "./tagDatabase";
 import { PROVIDER_NAMES } from "./types";
-import type { Candidate, Provider, Settings, TagDatabaseStatus, TagGroup } from "./types";
+import type { Candidate, ChipSection, Provider, Section, Settings, Shelf, TagDatabaseStatus, TagGroup } from "./types";
 
 type SearchPayload = {
   candidates: Candidate[];
   localization_pending: string[];
-  localization_warning?: string | null;
 };
+
+type PagePayload = { id: string; label: string; sections: ChipSection[]; localization_pending: string[] };
 
 type LocalizationsPayload = {
   localizations: Array<{
@@ -26,13 +28,19 @@ type LocalizationsPayload = {
   localization_warning?: string | null;
 };
 
-type ActiveList = {
-  tags: string[];
-  negative_tags: string[];
-  weights: Record<string, number>;
-};
+type ActiveList = { tags: string[]; negative_tags: string[]; weights: Record<string, number> };
 
-function mergeLocalizations(items: Candidate[], localized: LocalizationsPayload["localizations"]): Candidate[] {
+/** 中間顯示搜尋類結果時的內容；null 表示顯示左側選到的分類。 */
+type Results = { kind: "suggest" | "search" | "describe"; query: string; items: Candidate[] };
+
+/** 最下方「接著可以選」：剛選的 Tag 的相似 Tag（本機）或常一起出現的 Tag（Danbooru，連線時）。 */
+type NextPicks = { base: string; kind: "similar" | "related"; items: Candidate[]; loading: boolean };
+
+const LOCALIZATION_CHUNK = 20;
+const SUGGEST_DELAY = 180;
+
+function mergeLocalizations<T extends Candidate>(items: T[], localized: LocalizationsPayload["localizations"]): T[] {
+  if (!localized.length) return items;
   const byName = new Map(localized.map(item => [item.name, item]));
   return items.map(item => {
     const translation = byName.get(item.name);
@@ -40,40 +48,48 @@ function mergeLocalizations(items: Candidate[], localized: LocalizationsPayload[
   });
 }
 
-export function App() {
-  const [query, setQuery] = useState("");
-  const [candidates, setCandidates] = useState<Candidate[]>([]);
-  const [similar, setSimilar] = useState<Candidate[]>([]);
-  const [related, setRelated] = useState<Candidate[]>([]);
-  const [relatedOrder, setRelatedOrder] = useState("cosine");
-  const [tags, setTags] = useState<string[]>([]);
-  const [settings, setSettings] = useState<Settings | null>(null);
-  const [message, setMessage] = useState("輸入中文或英文概念，開始找 Tag。");
-  const [showSettings, setShowSettings] = useState(false);
-  const [negativeTags, setNegativeTags] = useState<string[]>([]);
-  const [weights, setWeights] = useState<Record<string, number>>({});
-  const [describeText, setDescribeText] = useState("");
-  const [mode, setMode] = useState<"search" | "describe" | "browse">("search");
-  const [groups, setGroups] = useState<TagGroup[]>([]);
-  const [browseGroup, setBrowseGroup] = useState("");
-  // 每換一批候補就加一，候補清單以它重新掛載，分類篩選回到「全部」。
-  const [resultsVersion, setResultsVersion] = useState(0);
-  const [database, setDatabase] = useState<TagDatabaseStatus | null>(null);
-  // 本機 Tag 資料庫就緒後搜尋完全離線；相關 Tag 需要 Danbooru 的即時統計，所以不提供。
-  const offline = Boolean(database?.ready);
-  const [relatedBase, setRelatedBase] = useState("");
-  const [similarBase, setSimilarBase] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [localizing, setLocalizing] = useState(0);
-  const searchSequence = useRef(0);
-  const relatedSequence = useRef(0);
-  const similarSequence = useRef(0);
-  const searchAbort = useRef<AbortController | null>(null);
-  const relatedAbort = useRef<AbortController | null>(null);
-  const similarAbort = useRef<AbortController | null>(null);
-  const [enqueueLocalization] = useState(createSerialQueue);
+function chunks<T>(items: T[], size: number): T[][] {
+  const result: T[][] = [];
+  for (let start = 0; start < items.length; start += size) result.push(items.slice(start, start + size));
+  return result;
+}
 
-  // 背景下載或翻譯時每 3 秒更新一次狀態，平時每 30 秒（伺服器會自己在資料過舊時開始更新）。
+export function App() {
+  const [groups, setGroups] = useState<TagGroup[]>([]);
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [database, setDatabase] = useState<TagDatabaseStatus | null>(null);
+  const [shelves, setShelves] = useState<Shelf[]>([]);
+  const [shelvesReady, setShelvesReady] = useState(false);
+  const [list, setList] = useState<ActiveList>({ tags: [], negative_tags: [], weights: {} });
+  const [mode, setMode] = useState<Section>(() => (readPref("pickMode") === "negative" ? "negative" : "positive"));
+  const [place, setPlace] = useState<Place | null>(null);
+  const [content, setContent] = useState<ChipSection[]>([]);
+  const [loadingPlace, setLoadingPlace] = useState(false);
+  const [query, setQuery] = useState("");
+  const [queryMode, setQueryMode] = useState<"search" | "describe">("search");
+  const [results, setResults] = useState<Results | null>(null);
+  const [resultFilter, setResultFilter] = useState<string | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [suggestOff, setSuggestOff] = useState(false);
+  const [next, setNext] = useState<NextPicks | null>(null);
+  const [info, setInfo] = useState<Record<string, Candidate>>({});
+  const [message, setMessage] = useState("");
+  const [showSettings, setShowSettings] = useState(false);
+  const [localizing, setLocalizing] = useState(0);
+  const placeSequence = useRef(0);
+  const resultSequence = useRef(0);
+  const nextSequence = useRef(0);
+  const listSequence = useRef(0);
+  const suggestTimer = useRef<number | undefined>(undefined);
+  const placeAbort = useRef<AbortController | null>(null);
+  const resultAbort = useRef<AbortController | null>(null);
+  const nextAbort = useRef<AbortController | null>(null);
+  const [enqueueLocalization] = useState(createSerialQueue);
+  const [enqueueList] = useState(createSerialQueue);
+  // 本機 Tag 資料庫就緒後完全離線；「常一起出現」是 Danbooru 的即時統計，離線時不提供。
+  const offline = Boolean(database?.ready);
+
+  // 背景下載或翻譯時每 3 秒更新一次狀態，平時每 30 秒。
   useEffect(() => {
     let cancelled = false;
     const load = () =>
@@ -88,6 +104,17 @@ export function App() {
     };
   }, [isDatabaseBusy(database)]);
 
+  // 資料庫就緒（或更新完成）後重新讀取書架，Tag 群組頁才會出現；即時建議也重新開放。
+  useEffect(() => {
+    request<{ ready: boolean; shelves: Shelf[] }>("/api/tag-browser")
+      .then(data => {
+        setShelves(data.shelves);
+        setShelvesReady(data.ready);
+      })
+      .catch(() => setMessage("無法讀取 Tag 分類。"));
+    setSuggestOff(false);
+  }, [database?.ready, database?.similar_ready, database?.last_synced_at]);
+
   useEffect(() => {
     reloadActiveList().catch(() => setMessage("無法讀取 Tag 清單。"));
     request<Settings>("/api/settings").then(setSettings).catch(() => setMessage("無法讀取設定。"));
@@ -95,6 +122,28 @@ export function App() {
       .then(data => setGroups(data.groups))
       .catch(() => setMessage("無法讀取 Tag 分類。"));
   }, []);
+
+  // 一開始就打開「常用 Tag 總覽」：不用輸入任何字就能開始點選。
+  useEffect(() => {
+    if (groups.length && place === null) void openPlace({ kind: "home" });
+  }, [groups]);
+
+  // 邊打字邊列出本機資料庫的結果（不連 Danbooru、不用 AI）；按 Enter 才做完整搜尋。
+  useEffect(() => {
+    const text = query.trim();
+    if (queryMode !== "search" || !text) {
+      if (!text) {
+        resultSequence.current += 1;
+        resultAbort.current?.abort();
+        setResults(null);
+        setSearching(false);
+      }
+      return;
+    }
+    if (suggestOff) return;
+    suggestTimer.current = window.setTimeout(() => void suggest(text), SUGGEST_DELAY);
+    return () => window.clearTimeout(suggestTimer.current);
+  }, [query, queryMode, suggestOff]);
 
   async function attempt(action: () => Promise<void>) {
     try {
@@ -104,204 +153,220 @@ export function App() {
     }
   }
 
-  const providerName = () => PROVIDER_NAMES[settings?.inference_provider ?? "strata"];
+  function remember(items: Candidate[]) {
+    if (!items.length) return;
+    setInfo(current => {
+      const updated = { ...current };
+      for (const item of items) updated[item.name] = { ...updated[item.name], ...item };
+      return updated;
+    });
+  }
 
-  /** 中文資料另外補上：進度顯示在面板標題旁，不佔用上方的狀態訊息，只有失敗才會提示。 */
+  /** 沒有中文的 Tag 另外補上（每次最多 20 個，依序排隊）；isCurrent 為 false 時就不送也不套用。 */
   async function fillMissingChinese(
     pending: string[],
-    update: React.Dispatch<React.SetStateAction<Candidate[]>>,
     isCurrent: () => boolean,
+    apply: (localized: LocalizationsPayload["localizations"]) => void,
   ) {
-    if (!pending.length) return;
-    setLocalizing(count => count + 1);
-    try {
-      // 一次只送一個（本機模型一次只能推論一件）；輪到時結果已被新的搜尋取代就不送，免得新搜尋排在舊的後面。
-      const localizationData = await enqueueLocalization(
-        () =>
-          request<LocalizationsPayload>("/api/localizations", {
-            method: "POST",
-            body: JSON.stringify({ tags: pending, refresh: false }),
-          }),
-        isCurrent,
-      );
-      if (!localizationData || !isCurrent()) return;
-      update(current => mergeLocalizations(current, localizationData.localizations));
-      if (localizationData.localization_warning) {
-        setMessage(`${localizationData.localization_warning}；英文 Tag 仍可正常使用。`);
+    for (const batch of chunks([...new Set(pending)], LOCALIZATION_CHUNK)) {
+      setLocalizing(count => count + 1);
+      try {
+        const data = await enqueueLocalization(
+          () =>
+            request<LocalizationsPayload>("/api/localizations", {
+              method: "POST",
+              body: JSON.stringify({ tags: batch, refresh: false }),
+            }),
+          isCurrent,
+        );
+        if (!data || !isCurrent()) return;
+        apply(data.localizations);
+        setInfo(current => {
+          const updated = { ...current };
+          for (const item of data.localizations) updated[item.name] = { ...updated[item.name], ...item } as Candidate;
+          return updated;
+        });
+        if (data.localization_warning) {
+          setMessage(`${data.localization_warning}；英文 Tag 仍可正常使用。`);
+          return;
+        }
+      } catch {
+        if (isCurrent()) setMessage("中文資料暫時無法產生；英文 Tag 仍可正常使用。");
+        return;
+      } finally {
+        setLocalizing(count => count - 1);
       }
-    } catch {
-      if (isCurrent()) setMessage("中文資料暫時無法產生；英文 Tag 仍可正常使用。");
-    } finally {
-      setLocalizing(count => count - 1);
     }
   }
 
-  async function search(override?: string) {
-    const submittedQuery = (override ?? query).trim();
-    if (!submittedQuery) return;
-    const sequence = ++searchSequence.current;
-    relatedSequence.current += 1;
-    similarSequence.current += 1;
-    relatedAbort.current?.abort();
-    similarAbort.current?.abort();
-    const signal = replaceAbort(searchAbort);
-    setBusy(true);
-    setMessage("正在搜尋 Danbooru…");
-    setSimilar([]);
-    setRelated([]);
-    setSimilarBase("");
-    setRelatedBase("");
-    setRelatedOrder("cosine");
-    setBrowseGroup("");
+  async function openPlace(target: Place) {
+    const sequence = ++placeSequence.current;
+    const signal = replaceAbort(placeAbort);
+    setPlace(target);
+    setResults(null);
+    setQuery("");
+    setLoadingPlace(true);
+    setContent([]);
+    const isCurrent = () => sequence === placeSequence.current;
+    try {
+      let sections: ChipSection[];
+      let pending: string[];
+      if (target.kind === "page") {
+        const data = await request<PagePayload>(`/api/tag-browser/pages/${encodeURIComponent(target.id)}`, { signal });
+        sections = data.sections;
+        pending = data.localization_pending;
+      } else {
+        const keys =
+          target.kind === "curated" ? [target.group] : groups.filter(group => group.browsable).map(group => group.key);
+        const loaded = await Promise.all(
+          keys.map(key =>
+            request<SearchPayload>(`/api/tag-groups/${encodeURIComponent(key)}/tags`, { signal }).then(data => ({
+              key,
+              data,
+            })),
+          ),
+        );
+        sections = loaded.map(({ key, data }) => ({
+          title: target.kind === "curated" ? "" : groupLabel(key, groups),
+          candidates: data.candidates,
+        }));
+        pending = loaded.flatMap(({ data }) => data.localization_pending);
+      }
+      if (!isCurrent()) return;
+      setContent(sections);
+      remember(sections.flatMap(section => section.candidates));
+      void fillMissingChinese(pending, isCurrent, localized =>
+        setContent(current =>
+          current.map(section => ({ ...section, candidates: mergeLocalizations(section.candidates, localized) })),
+        ),
+      );
+    } catch (error) {
+      if (isCurrent() && !isAbort(error)) setMessage(error instanceof Error ? error.message : "讀取分類失敗");
+    } finally {
+      if (isCurrent()) setLoadingPlace(false);
+    }
+  }
+
+  /** 新的一次結果請求取代前一次（包括還在跑的完整搜尋），所以「搜尋中」一併結束。 */
+  function startResults(): { sequence: number; signal: AbortSignal; isCurrent: () => boolean } {
+    const sequence = ++resultSequence.current;
+    const signal = replaceAbort(resultAbort);
+    setSearching(false);
+    return { sequence, signal, isCurrent: () => sequence === resultSequence.current };
+  }
+
+  function showResults(kind: Results["kind"], text: string, data: SearchPayload, isCurrent: () => boolean) {
+    setResults({ kind, query: text, items: data.candidates });
+    setResultFilter(null);
+    remember(data.candidates);
+    void fillMissingChinese(data.localization_pending, isCurrent, localized =>
+      setResults(current => (current ? { ...current, items: mergeLocalizations(current.items, localized) } : current)),
+    );
+  }
+
+  async function suggest(text: string) {
+    const { signal, isCurrent } = startResults();
+    try {
+      const data = await request<{ available: boolean; candidates: Candidate[] }>(
+        `/api/suggest?${new URLSearchParams({ q: text })}`,
+        { signal },
+      );
+      if (!isCurrent()) return;
+      if (!data.available) {
+        // 資料庫還沒就緒：不邊打邊查，按 Enter 才搜尋（會連 Danbooru）。
+        setSuggestOff(true);
+        return;
+      }
+      setResults({ kind: "suggest", query: text, items: data.candidates });
+      setResultFilter(null);
+      remember(data.candidates);
+    } catch (error) {
+      if (isCurrent() && !isAbort(error)) setSuggestOff(true);
+    }
+  }
+
+  async function search() {
+    const text = query.trim();
+    if (!text) return;
+    // 打完字立刻按 Enter 時，還沒送出的即時建議不能蓋掉完整搜尋。
+    window.clearTimeout(suggestTimer.current);
+    if (queryMode === "describe") return describeScene(text);
+    const { signal, isCurrent } = startResults();
+    setSearching(true);
     try {
       const data = await request<SearchPayload>("/api/search", {
         method: "POST",
-        body: JSON.stringify({ query: submittedQuery }),
+        body: JSON.stringify({ query: text }),
         signal,
       });
-      if (sequence !== searchSequence.current) return;
-      setCandidates(data.candidates);
-      setResultsVersion(version => version + 1);
-      if (!data.candidates.length) {
-        setMessage("沒有直接結果；可確認 AI 設定後再搜尋。");
-        return;
-      }
-      setMessage(`找到 ${data.candidates.length} 個候補。`);
-      if (!offline) void loadRelated(data.candidates[0].name, "cosine");
-      void fillMissingChinese(data.localization_pending, setCandidates, () => sequence === searchSequence.current);
+      if (!isCurrent()) return;
+      showResults("search", text, data, isCurrent);
+      if (!data.candidates.length) setMessage(`找不到「${text}」；可以換個說法，或確認 AI 設定後再搜尋。`);
     } catch (error) {
-      if (sequence === searchSequence.current && !isAbort(error)) {
-        setMessage(error instanceof Error ? error.message : "搜尋失敗");
-      }
+      if (isCurrent() && !isAbort(error)) setMessage(error instanceof Error ? error.message : "搜尋失敗");
     } finally {
-      if (sequence === searchSequence.current) setBusy(false);
+      if (isCurrent()) setSearching(false);
     }
   }
 
-  async function describeScene() {
-    const text = describeText.trim();
-    if (!text) return;
-    const sequence = ++searchSequence.current;
-    relatedSequence.current += 1;
-    similarSequence.current += 1;
-    relatedAbort.current?.abort();
-    similarAbort.current?.abort();
-    const signal = replaceAbort(searchAbort);
-    setBusy(true);
-    setMessage(`使用 ${providerName()} 從描述生成 Tag…`);
-    setSimilar([]);
-    setRelated([]);
-    setSimilarBase("");
-    setRelatedBase("");
-    setBrowseGroup("");
+  async function describeScene(text: string) {
+    const { signal, isCurrent } = startResults();
+    setSearching(true);
+    setMessage(`使用 ${PROVIDER_NAMES[settings?.inference_provider ?? "strata"]} 從描述產生 Tag…`);
     try {
       const data = await request<SearchPayload>("/api/describe", {
         method: "POST",
         body: JSON.stringify({ text }),
         signal,
       });
-      if (sequence !== searchSequence.current) return;
-      setCandidates(data.candidates);
-      setResultsVersion(version => version + 1);
-      if (!data.candidates.length) {
-        setMessage("AI 沒有產生可驗證的 Tag；可以換個說法再試。");
-        return;
-      }
-      setMessage(`已產生 ${data.candidates.length} 個 AI 推測的候補（皆為 Danbooru 上存在的 Tag）。請確認後再加入。`);
-      void fillMissingChinese(data.localization_pending, setCandidates, () => sequence === searchSequence.current);
-    } catch (error) {
-      if (sequence === searchSequence.current && !isAbort(error)) {
-        setMessage(error instanceof Error ? error.message : "AI 服務失敗");
-      }
-    } finally {
-      if (sequence === searchSequence.current) setBusy(false);
-    }
-  }
-
-  /** 分類瀏覽：列出某個分類內建的常用 Tag（已向 Danbooru 確認存在），不用先想關鍵字。 */
-  async function browse(group: string) {
-    const sequence = ++searchSequence.current;
-    relatedSequence.current += 1;
-    similarSequence.current += 1;
-    relatedAbort.current?.abort();
-    similarAbort.current?.abort();
-    const signal = replaceAbort(searchAbort);
-    const label = groupLabel(group, groups);
-    setBusy(true);
-    setBrowseGroup(group);
-    setMessage(`正在讀取「${label}」的常用 Tag…`);
-    setSimilar([]);
-    setRelated([]);
-    setSimilarBase("");
-    setRelatedBase("");
-    try {
-      const data = await request<SearchPayload>(`/api/tag-groups/${encodeURIComponent(group)}/tags`, { signal });
-      if (sequence !== searchSequence.current) return;
-      setCandidates(data.candidates);
-      setResultsVersion(version => version + 1);
+      if (!isCurrent()) return;
+      showResults("describe", text, data, isCurrent);
       setMessage(
-        `「${label}」常用 Tag ${data.candidates.length} 個。${offline ? "也可以用搜尋找更多同類 Tag。" : "按「相關」可以找到更多同類 Tag。"}`,
+        data.candidates.length
+          ? `AI 產生了 ${data.candidates.length} 個 Tag（都是 Danbooru 上存在的 Tag），點選需要的就好。`
+          : "AI 沒有產生可確認的 Tag；可以換個說法再試。",
       );
-      void fillMissingChinese(data.localization_pending, setCandidates, () => sequence === searchSequence.current);
     } catch (error) {
-      if (sequence === searchSequence.current && !isAbort(error)) {
-        setMessage(error instanceof Error ? error.message : "讀取分類失敗");
-      }
+      if (isCurrent() && !isAbort(error)) setMessage(error instanceof Error ? error.message : "AI 服務失敗");
     } finally {
-      if (sequence === searchSequence.current) setBusy(false);
+      if (isCurrent()) setSearching(false);
     }
   }
 
-  async function generateSimilar(tag: string) {
-    const sequence = ++similarSequence.current;
-    const signal = replaceAbort(similarAbort);
-    setSimilarBase(tag);
-    setMessage(`正在找與 ${tag} 相似的 Tag…`);
+  function clearQuery() {
+    setQuery("");
+    resultSequence.current += 1;
+    resultAbort.current?.abort();
+    setResults(null);
+    setSearching(false);
+  }
+
+  /** 選了 Tag 後自動打開時只顯示已有的中文，不為它呼叫 AI；使用者自己按「≈」或切換種類時才補中文。 */
+  async function showNext(tag: string, kind?: NextPicks["kind"], fillChinese = true) {
+    const chosen = kind ?? (database?.similar_ready ? "similar" : offline ? null : "related");
+    if (!chosen) return;
+    const sequence = ++nextSequence.current;
+    const signal = replaceAbort(nextAbort);
+    const isCurrent = () => sequence === nextSequence.current;
+    setNext({ base: tag, kind: chosen, items: [], loading: true });
     try {
-      const data = await request<SearchPayload>("/api/similar-tags", {
+      const data = await request<SearchPayload>(chosen === "similar" ? "/api/similar-tags" : "/api/related-tags", {
         method: "POST",
         body: JSON.stringify({ tag }),
         signal,
       });
-      if (sequence !== similarSequence.current) return;
-      setSimilar(data.candidates);
-      setMessage(
-        data.candidates.length
-          ? `找到 ${data.candidates.length} 個與 ${tag} 相似的 Tag。`
-          : `本機 Tag 資料庫裡沒有與 ${tag} 相似的 Tag。`,
+      if (!isCurrent()) return;
+      setNext({ base: tag, kind: chosen, items: data.candidates, loading: false });
+      remember(data.candidates);
+      if (!fillChinese) return;
+      void fillMissingChinese(data.localization_pending, isCurrent, localized =>
+        setNext(current => (current ? { ...current, items: mergeLocalizations(current.items, localized) } : current)),
       );
-      void fillMissingChinese(data.localization_pending, setSimilar, () => sequence === similarSequence.current);
     } catch (error) {
-      if (sequence === similarSequence.current && !isAbort(error)) {
-        setMessage(error instanceof Error ? error.message : "找不到相似 Tag");
-      }
+      if (!isCurrent() || isAbort(error)) return;
+      setNext(null);
+      setMessage(error instanceof Error ? error.message : "找不到接著可以選的 Tag");
     }
-  }
-
-  async function loadRelated(tag: string, order = "cosine") {
-    const sequence = ++relatedSequence.current;
-    const signal = replaceAbort(relatedAbort);
-    setRelatedBase(tag);
-    try {
-      const data = await request<SearchPayload>("/api/related-tags", {
-        method: "POST",
-        body: JSON.stringify({ tag, order }),
-        signal,
-      });
-      if (sequence !== relatedSequence.current) return;
-      setRelated(data.candidates);
-      void fillMissingChinese(data.localization_pending, setRelated, () => sequence === relatedSequence.current);
-    } catch {
-      if (sequence === relatedSequence.current) setRelated([]);
-    }
-  }
-
-  function rememberMapping(tag: string) {
-    if (!query.trim()) return Promise.resolve();
-    return attempt(async () => {
-      await request("/api/mappings", { method: "PUT", body: JSON.stringify({ query, tag }) });
-      setMessage(`已記住「${query}」對應 ${tag}。`);
-    });
   }
 
   async function reloadActiveList() {
@@ -310,204 +375,292 @@ export function App() {
       request<{ tags: string[] }>("/api/tag-list/negative"),
       request<{ weights: Record<string, number> }>("/api/tag-list/weights"),
     ]);
-    setTags(positive.tags);
-    setNegativeTags(negative.tags);
-    setWeights(weighted.weights);
+    listSequence.current += 1;
+    setList({ tags: positive.tags, negative_tags: negative.tags, weights: weighted.weights });
   }
 
-  function addTag(tag: string, section: "positive" | "negative" = "positive") {
-    if ((section === "positive" ? tags : negativeTags).includes(tag)) return Promise.resolve();
-    return attempt(async () => {
-      // 由伺服器一次完成「加入並去重」，連續點擊或多個分頁也不會互相覆蓋。
-      const state = await request<ActiveList>("/api/tag-list/items", {
-        method: "POST",
-        body: JSON.stringify({ tag, section }),
-      });
-      setTags(state.tags);
-      setNegativeTags(state.negative_tags);
-      setWeights(state.weights);
+  const stateOf = (tag: string): Section | null =>
+    list.tags.includes(tag) ? "positive" : list.negative_tags.includes(tag) ? "negative" : null;
+
+  /** 加入或移除一個 Tag：畫面先變，請求依序送出（伺服器一次完成，連點也不會互相覆蓋）。 */
+  function changeList(tag: string, action: "remove" | Section) {
+    setList(current => {
+      const tags = current.tags.filter(item => item !== tag);
+      const negative = current.negative_tags.filter(item => item !== tag);
+      const weights = { ...current.weights };
+      if (action === "remove") delete weights[tag];
+      if (action === "positive") tags.push(tag);
+      if (action === "negative") negative.push(tag);
+      return { tags, negative_tags: negative, weights };
+    });
+    const sequence = ++listSequence.current;
+    void attempt(async () => {
+      try {
+        const state = await enqueueList(() =>
+          action === "remove"
+            ? request<ActiveList>("/api/tag-list/items/remove", { method: "POST", body: JSON.stringify({ tag }) })
+            : request<ActiveList>("/api/tag-list/items", { method: "POST", body: JSON.stringify({ tag, section: action }) }),
+        );
+        if (state && sequence === listSequence.current) setList(state);
+      } catch (error) {
+        await reloadActiveList().catch(() => undefined);
+        throw error;
+      }
     });
   }
 
-  const cards = (items: Candidate[], onRelated: (tag: string) => void, resetKey: string) => (
-    <CandidateList
-      key={resetKey}
-      items={items}
-      canRelate={!offline}
-      groups={groups}
-      tags={tags}
-      negativeTags={negativeTags}
-      onAdd={addTag}
-      onRelated={onRelated}
-      onSimilar={generateSimilar}
-    />
+  function toggle(item: Candidate, section?: Section) {
+    const target = section ?? mode;
+    remember([item]);
+    if (stateOf(item.name) === target) {
+      changeList(item.name, "remove");
+      return;
+    }
+    changeList(item.name, target);
+    if (target === "positive") void showNext(item.name, undefined, false);
+  }
+
+  function chooseMode(value: Section) {
+    setMode(value);
+    writePref("pickMode", value);
+  }
+
+  function rememberMapping(text: string, tag: string) {
+    return attempt(async () => {
+      await request("/api/mappings", { method: "PUT", body: JSON.stringify({ query: text, tag }) });
+      setMessage(`已記住「${text}」對應 ${tag}，下次搜尋會排在最前面。`);
+    });
+  }
+
+  const shelfOf = (target: Place | null) =>
+    target?.kind === "curated"
+      ? shelves.find(shelf => shelf.curated.includes(target.group))
+      : target?.kind === "page"
+        ? shelves.find(shelf => shelf.pages.some(page => page.id === target.id))
+        : undefined;
+
+  const placeTitle = (() => {
+    if (!place || place.kind === "home") return "常用 Tag 總覽";
+    const shelf = shelfOf(place)?.label ?? "";
+    if (place.kind === "curated") {
+      const many = (shelfOf(place)?.curated.length ?? 0) > 1;
+      return `${shelf} › 常用${many ? `・${groupLabel(place.group, groups)}` : ""}`;
+    }
+    return `${shelf} › ${place.label}`;
+  })();
+
+  const visibleResults = useMemo(
+    () => (results ? filterByGroup(results.items, resultFilter) : []),
+    [results, resultFilter],
   );
+  const resultCounts = results ? groupCounts(results.items, groups) : [];
+  const activeFilter = results && visibleResults !== results.items ? resultFilter : null;
+  const labelOf = (tag: string) => info[tag]?.chinese_name?.trim() || undefined;
 
   return (
-    <main>
-      <header>
-        <div>
-          <p className="eyebrow">LOCAL · TEXT ONLY</p>
-          <h1>Danbooru Tag Explorer</h1>
-          <p>中文搜尋、可驗證候補與 Tag 清單。</p>
-          {databaseSummary(database) && (
-            <p className="database-summary">
-              <button type="button" className="link" onClick={() => setShowSettings(true)}>
-                {databaseSummary(database)}
-              </button>
-            </p>
-          )}
-        </div>
-        <button className="settings" onClick={() => setShowSettings(true)}>
+    <div className="app">
+      <header className="topbar">
+        <h1 className="brand">
+          Danbooru <span>Tag Explorer</span>
+        </h1>
+        <form
+          className="searchbox"
+          role="search"
+          onSubmit={event => {
+            event.preventDefault();
+            void search();
+          }}
+        >
+          <div className="query-mode" role="radiogroup" aria-label="輸入方式">
+            {(
+              [
+                ["search", "找 Tag"],
+                ["describe", "描述畫面（AI）"],
+              ] as const
+            ).map(([key, label]) => (
+              <label key={key}>
+                <input
+                  type="radio"
+                  name="query-mode"
+                  value={key}
+                  checked={queryMode === key}
+                  onChange={() => setQueryMode(key)}
+                />
+                {label}
+              </label>
+            ))}
+          </div>
+          <input
+            type="search"
+            value={query}
+            maxLength={queryMode === "describe" ? 500 : 100}
+            aria-label={queryMode === "describe" ? "描述畫面" : "找 Tag"}
+            placeholder={
+              queryMode === "describe"
+                ? "用一句話描述畫面，按 Enter 讓 AI 拆成 Tag：教室裡微笑的藍髮女學生"
+                : "輸入中文或英文，邊打邊找：雙馬尾、制服、smile…（Enter 完整搜尋）"
+            }
+            onChange={event => setQuery(event.target.value)}
+            onKeyDown={event => {
+              if (event.key === "Escape") clearQuery();
+            }}
+          />
+          <button type="submit" className="primary" disabled={searching || !query.trim()}>
+            {searching ? "搜尋中…" : queryMode === "describe" ? "產生" : "搜尋"}
+          </button>
+        </form>
+        {databaseSummary(database) && (
+          <button type="button" className="link database-summary" onClick={() => setShowSettings(true)}>
+            {databaseSummary(database)}
+          </button>
+        )}
+        <button type="button" className="settings" onClick={() => setShowSettings(true)}>
           設定
         </button>
       </header>
-      <div className="modes" role="tablist" aria-label="找 Tag 的方式">
-        {(
-          [
-            ["search", "搜尋 Tag"],
-            ["browse", "分類瀏覽"],
-            ["describe", "描述場景（AI）"],
-          ] as const
-        ).map(([key, label]) => (
-          <button
-            type="button"
-            role="tab"
-            key={key}
-            id={`mode-${key}`}
-            aria-selected={mode === key}
-            onClick={() => setMode(key)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-      <section className={mode === "browse" ? "browse" : "search"} role="tabpanel" aria-labelledby={`mode-${mode}`}>
-        {mode === "browse" ? (
-          <div className="browse-groups" role="group" aria-label="選擇分類">
-            {groups
-              .filter(group => group.browsable)
-              .map(group => (
-                <button
-                  type="button"
-                  key={group.key}
-                  aria-pressed={browseGroup === group.key}
-                  disabled={busy && browseGroup === group.key}
-                  onClick={() => browse(group.key)}
-                >
-                  {group.label}
-                </button>
-              ))}
-          </div>
-        ) : mode === "search" ? (
-          <>
-            <input
-              value={query}
-              onChange={event => setQuery(event.target.value)}
-              onKeyDown={event => event.key === "Enter" && !event.nativeEvent.isComposing && search()}
-              placeholder="輸入一個概念：制服、藍色頭髮、school uniform"
-            />
-            <button className="primary" disabled={busy} onClick={() => search()}>
-              搜尋
-            </button>
-          </>
-        ) : (
-          <>
-            <input
-              value={describeText}
-              maxLength={500}
-              onChange={event => setDescribeText(event.target.value)}
-              onKeyDown={event => event.key === "Enter" && !event.nativeEvent.isComposing && describeScene()}
-              placeholder="用一句話描述畫面，AI 會拆成多個 Tag：教室裡微笑的藍髮女學生"
-            />
-            <button className="primary" disabled={busy} onClick={describeScene}>
-              生成 Tag
-            </button>
-          </>
-        )}
-      </section>
-      {mode === "search" && !candidates.length && (
-        <p className="examples">
-          試試：
-          {["制服", "藍色頭髮", "school uniform"].map(example => (
-            <button
-              key={example}
-              className="chip"
-              onClick={() => {
-                setQuery(example);
-                void search(example);
-              }}
-            >
-              {example}
-            </button>
-          ))}
-        </p>
-      )}
-      <p className="message" role="status">
-        {message}
-      </p>
-      <div className="layout">
-        <section className="results">
-          <div className="panel">
-            <div className="panel-title">
+      <div className="workspace">
+        <BrowserNav
+          shelves={shelves}
+          groups={groups}
+          ready={shelvesReady}
+          place={results ? null : place}
+          onPick={target => void openPlace(target)}
+        />
+        <main className="stage">
+          <div className="stage-head">
+            <div>
               <h2>
-                {browseGroup ? `常用 Tag · ${groupLabel(browseGroup, groups)}` : "候補 Tag"}{" "}
-                {localizing > 0 && <small className="base">補上中文資料中…</small>}
+                {results
+                  ? results.kind === "describe"
+                    ? "AI 依描述產生的 Tag"
+                    : `「${results.query}」${results.kind === "suggest" ? "的即時結果" : "的搜尋結果"}`
+                  : placeTitle}
+                {(localizing > 0 || loadingPlace) && <small className="base">{loadingPlace ? "讀取中…" : "補上中文中…"}</small>}
               </h2>
-              {candidates[0] && !browseGroup && (
-                <button onClick={() => rememberMapping(candidates[0].name)}>記住首選對應</button>
-              )}
-            </div>
-            <p>{candidates.length
-                ? "每張卡片左下是它的分類；結果多時可用上方的分類按鈕篩選。滑鼠指向中文名稱可看說明。"
-                : mode === "browse"
-                  ? "選一個分類，直接從常用 Tag 裡挑，按「＋ 加入」放進右側的 Tag 清單。"
-                  : "搜尋結果會出現在這裡，按「＋ 加入」放進右側的 Tag 清單。"}</p>
-            {cards(candidates, tag => loadRelated(tag, relatedOrder), `results-${resultsVersion}`)}
-          </div>
-          {relatedBase && (
-            <div className="panel">
-              <div className="panel-title">
-                <h2>
-                  相關 Tag <small className="base">與 {relatedBase} 常一起出現</small>
-                </h2>
-                <select
-                  value={relatedOrder}
-                  title="排序方式"
-                  onChange={event => {
-                    setRelatedOrder(event.target.value);
-                    void loadRelated(relatedBase, event.target.value);
-                  }}
-                >
-                  <option value="cosine">Cosine</option>
-                  <option value="frequency">Frequency</option>
-                  <option value="jaccard">Jaccard</option>
-                </select>
-              </div>
-              <p>Danbooru 的統計關聯：常一起出現，不一定是同類。</p>
-              {cards(related, tag => loadRelated(tag, relatedOrder), `related-${relatedBase}-${relatedOrder}`)}
-            </div>
-          )}
-          {similarBase && (
-            <div className="panel">
-              <div className="panel-title">
-                <h2>
-                  相似 Tag <small className="base">與 {similarBase} 同類</small>
-                </h2>
-              </div>
-              <p>
-                由本機 Tag 資料庫依 Danbooru 的 Tag 群組頁、上下層關係與名稱比對找出，不使用 AI；每個候補後面註明依據。
+              <p className="hint">
+                {results?.kind === "suggest"
+                  ? "本機資料庫的結果。沒找到想要的？按 Enter 做完整搜尋（找不到時會用 AI 推測）。"
+                  : mode === "positive"
+                    ? "點一下加入，再點一下移除；右鍵直接加入負面。滑鼠停在 Tag 上可看說明。"
+                    : "目前點選會加入「負面」（不想出現的內容）；右側可切回正向。"}
               </p>
-              {cards(similar, tag => loadRelated(tag, relatedOrder), `similar-${similarBase}`)}
             </div>
+            {results && (
+              <div className="stage-actions">
+                {results.kind === "search" && results.items[0] && (
+                  <button
+                    type="button"
+                    className="ghost"
+                    title={`下次搜尋「${results.query}」時，${results.items[0].name} 會排在最前面`}
+                    onClick={() => rememberMapping(results.query, results.items[0].name)}
+                  >
+                    記住首選對應
+                  </button>
+                )}
+                <button type="button" className="ghost" onClick={clearQuery}>
+                  回到分類
+                </button>
+              </div>
+            )}
+          </div>
+          {message && (
+            <p className="message" role="status">
+              {message}
+              <button type="button" className="dismiss" aria-label="關閉訊息" onClick={() => setMessage("")}>
+                ×
+              </button>
+            </p>
           )}
-        </section>
+          {results ? (
+            <section className="chip-section">
+              {resultCounts.length > 1 && (
+                <div className="group-filter" role="group" aria-label="依分類篩選">
+                  <button type="button" aria-pressed={activeFilter === null} onClick={() => setResultFilter(null)}>
+                    全部 <small>{results.items.length}</small>
+                  </button>
+                  {resultCounts.map(([key, count]) => (
+                    <button
+                      type="button"
+                      key={key}
+                      aria-pressed={activeFilter === key}
+                      style={{ "--hue": groupHue(key, groups) } as React.CSSProperties}
+                      onClick={() => setResultFilter(activeFilter === key ? null : key)}
+                    >
+                      {groupLabel(key, groups)} <small>{count}</small>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {results.items.length ? (
+                <ChipGrid items={visibleResults} groups={groups} stateOf={stateOf} onToggle={toggle} />
+              ) : (
+                <p className="empty">
+                  {results.kind === "suggest" ? "本機資料庫裡沒有符合的 Tag；按 Enter 做完整搜尋。" : "沒有結果。"}
+                </p>
+              )}
+            </section>
+          ) : (
+            content.map((section, index) => (
+              <section className="chip-section" key={`${section.title}-${index}`}>
+                {section.title && <h3>{section.title}</h3>}
+                <ChipGrid items={section.candidates} groups={groups} stateOf={stateOf} onToggle={toggle} />
+              </section>
+            ))
+          )}
+          {next && (
+            <section className="next-picks" aria-label="接著可以選">
+              <div className="next-head">
+                <strong>接著可以選</strong>
+                <span>
+                  {next.kind === "similar" ? "與" : "常與"} {labelOf(next.base) ?? next.base}{" "}
+                  {next.kind === "similar" ? "相似（本機，不用 AI）" : "一起出現（Danbooru 統計）"}
+                </span>
+                <div className="next-kinds" role="group" aria-label="種類">
+                  <button
+                    type="button"
+                    aria-pressed={next.kind === "similar"}
+                    disabled={!database?.similar_ready}
+                    title={database?.similar_ready ? undefined : "本機 Tag 資料庫下載完成後才能使用"}
+                    onClick={() => void showNext(next.base, "similar")}
+                  >
+                    相似
+                  </button>
+                  {!offline && (
+                    <button
+                      type="button"
+                      aria-pressed={next.kind === "related"}
+                      onClick={() => void showNext(next.base, "related")}
+                    >
+                      常一起出現
+                    </button>
+                  )}
+                </div>
+                <button type="button" className="dismiss" aria-label="關閉「接著可以選」" onClick={() => setNext(null)}>
+                  ×
+                </button>
+              </div>
+              {next.loading ? (
+                <p className="hint">尋找中…</p>
+              ) : next.items.length ? (
+                <ChipGrid items={next.items} groups={groups} stateOf={stateOf} onToggle={toggle} />
+              ) : (
+                <p className="hint">沒有找到；換一個 Tag 試試。</p>
+              )}
+            </section>
+          )}
+        </main>
         <TagListPanel
           groups={groups}
-          tags={tags}
-          negativeTags={negativeTags}
-          weights={weights}
-          onWeights={setWeights}
+          tags={list.tags}
+          negativeTags={list.negative_tags}
+          weights={list.weights}
+          mode={mode}
+          onMode={chooseMode}
+          labelOf={labelOf}
+          onRemove={tag => changeList(tag, "remove")}
+          onShowNext={tag => void showNext(tag)}
+          canShowNext={Boolean(database?.similar_ready) || !offline}
+          onWeights={weights => setList(current => ({ ...current, weights }))}
           reload={reloadActiveList}
           setMessage={setMessage}
           attempt={attempt}
@@ -524,6 +677,6 @@ export function App() {
           setMessage={setMessage}
         />
       )}
-    </main>
+    </div>
   );
 }

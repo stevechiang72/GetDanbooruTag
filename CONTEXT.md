@@ -92,6 +92,18 @@ _Avoid_: Danbooru 分類（category）、Tag 類型
 不必先想關鍵字，直接依 Tag 分類挑選內建的常用 Tag。每組最多 20 個，列出前會向 Danbooru 確認仍存在，因此結果仍是 Tag 候選；中文名稱優先使用快取（含本機修訂），沒有時使用內建的簡短中文名稱。
 _Avoid_: 推薦結果、AI 推測
 
+**Tag 群組頁瀏覽（Tag Group Page Browsing）**:
+依 Danbooru 手工整理的 `tag_group:` Wiki 頁（髮型、服裝、姿勢……）逐節列出 Tag，讓使用者直接點選。頁面依主題放在左側書架上，只列出貼文數至少 100 的一般與 meta Tag，同一節內依貼文數排列；遊戲、公司、繪圖軟體等列作品或廠商的頁面不列出。資料來自本機 Tag 資料庫，不連 Danbooru、不用 AI；資料庫還沒下載完成時只有分類瀏覽的常用 Tag。
+_Avoid_: 推薦結果、相近 Tag
+
+**點選模式（Pick Mode）**:
+點一下 Tag 時要加入正向還是負面區段的設定；再點一下同一個 Tag 會把它移出清單，右鍵則一律加入負面。
+_Avoid_: 篩選
+
+**即時建議（Search Suggestion）**:
+邊輸入邊列出的 Tag 候選，只查本機 Tag 資料庫（名稱、別名、其他語言名稱與已快取的中文名稱），不連 Danbooru 也不用 AI；按 Enter 才做完整搜尋，那時才可能使用 AI 推測。
+_Avoid_: 自動完成（Danbooru autocomplete）、AI 推測
+
 **負面 Tag（Negative Tag）**:
 放在 Tag 清單負面區段、用來告訴 AI 繪圖工具「不要出現」的標準 Danbooru Tag。同一組清單中，一個 Tag 只會在正向或負面其中一個區段；把它加入另一個區段會把它從原區段移走。
 _Avoid_: 排除詞、黑名單

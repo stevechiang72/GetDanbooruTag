@@ -56,3 +56,14 @@ export type TagDatabaseStatus = {
     failed: number;
   };
 };
+
+export type Section = "positive" | "negative";
+
+/** Danbooru 的一個 Tag 群組頁（tag_group:），放在某個書架上。 */
+export type BrowsePage = { id: string; label: string; count: number };
+
+/** 左側的一個分類書架：內建「常用」Tag，加上本機 Tag 資料庫裡的 Danbooru Tag 群組頁。 */
+export type Shelf = { key: string; label: string; group: string; curated: string[]; pages: BrowsePage[] };
+
+/** 中間區域顯示的一段 Tag（Tag 群組頁的一節、某分類的常用 Tag，或搜尋結果）。 */
+export type ChipSection = { title: string; candidates: Candidate[] };
