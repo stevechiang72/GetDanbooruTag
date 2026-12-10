@@ -110,6 +110,12 @@ class RemoveTagRequest(BaseModel):
     tag: str = Field(min_length=1, max_length=200)
 
 
+class ActiveListRequest(BaseModel):
+    tags: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(max_length=2000)
+    negative_tags: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(max_length=2000)
+    weights: dict[str, Annotated[float, Field(ge=WEIGHT_MIN, le=WEIGHT_MAX)]] = {}
+
+
 class ActiveListResponse(BaseModel):
     tags: list[str]
     negative_tags: list[str]

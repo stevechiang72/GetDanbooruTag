@@ -254,6 +254,24 @@ class SqliteStore(CatalogStoreMixin):
                     (section, position, list_id, tag),
                 )
 
+    def replace_active(self, tags: list[str], negative_tags: list[str], weights: dict[str, float]) -> None:
+        positive = list(dict.fromkeys(tag.strip() for tag in tags if tag.strip()))
+        negative = [
+            tag for tag in dict.fromkeys(tag.strip() for tag in negative_tags if tag.strip()) if tag not in positive
+        ]
+        entries = [(tag, "positive") for tag in positive] + [(tag, "negative") for tag in negative]
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            list_id = self._active_list_id(connection)
+            connection.execute("DELETE FROM tag_list_items WHERE list_id = ?", (list_id,))
+            connection.executemany(
+                "INSERT INTO tag_list_items(list_id, position, tag, section, weight) VALUES (?, ?, ?, ?, ?)",
+                [
+                    (list_id, position, tag, section, weights.get(tag, 1.0))
+                    for position, (tag, section) in enumerate(entries)
+                ],
+            )
+
     def remove_tag(self, tag: str) -> None:
         with self._connect() as connection:
             connection.execute(

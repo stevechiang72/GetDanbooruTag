@@ -45,6 +45,14 @@ class MemoryTagListStore:
                 item[section].remove(tag)
         item["weights"].pop(tag, None)
 
+    def replace_active(self, tags: list[str], negative_tags: list[str], weights: dict[str, float]) -> None:
+        positive = list(dict.fromkeys(tags))
+        negative = [tag for tag in dict.fromkeys(negative_tags) if tag not in positive]
+        present = {*positive, *negative}
+        item = self._lists[self._active]
+        item["positive"], item["negative"] = positive, negative
+        item["weights"] = {tag: weight for tag, weight in weights.items() if tag in present and weight != 1.0}
+
     def get_weights(self) -> dict[str, float]:
         return self.get_weights_of(self._active)
 

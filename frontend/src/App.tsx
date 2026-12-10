@@ -74,6 +74,8 @@ export function App() {
   const [next, setNext] = useState<NextPicks | null>(null);
   const [info, setInfo] = useState<Record<string, Candidate>>({});
   const [message, setMessage] = useState("");
+  // 「清空重選」之前的清單：訊息還在、清單也還沒再改過時，可以一鍵復原。
+  const [undo, setUndo] = useState<{ list: ActiveList; message: string } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [localizing, setLocalizing] = useState(0);
   const placeSequence = useRef(0);
@@ -385,7 +387,42 @@ export function App() {
       request<{ weights: Record<string, number> }>("/api/tag-list/weights"),
     ]);
     listSequence.current += 1;
+    setUndo(null);
     setList({ tags: positive.tags, negative_tags: negative.tags, weights: weighted.weights });
+  }
+
+  /** 一次換掉整份清單（清空或復原）：畫面先變，請求和其他清單變更一樣依序送出。 */
+  function replaceList(next: ActiveList) {
+    setList(next);
+    const sequence = ++listSequence.current;
+    void attempt(async () => {
+      try {
+        const state = await enqueueList(() =>
+          request<ActiveList>("/api/tag-list/state", { method: "PUT", body: JSON.stringify(next) }),
+        );
+        if (state && sequence === listSequence.current) setList(state);
+      } catch (error) {
+        await reloadActiveList().catch(() => undefined);
+        throw error;
+      }
+    });
+  }
+
+  function clearList() {
+    const count = list.tags.length + list.negative_tags.length;
+    if (!count) return;
+    const text = `已清空 ${count} 個 Tag，可以重新開始選了。`;
+    setUndo({ list, message: text });
+    setNext(null);
+    replaceList({ tags: [], negative_tags: [], weights: {} });
+    setMessage(text);
+  }
+
+  function undoClear() {
+    if (!undo) return;
+    replaceList(undo.list);
+    setUndo(null);
+    setMessage(`已復原 ${undo.list.tags.length + undo.list.negative_tags.length} 個 Tag。`);
   }
 
   const stateOf = (tag: string): Section | null =>
@@ -393,6 +430,7 @@ export function App() {
 
   /** 加入或移除一個 Tag：畫面先變，請求依序送出（伺服器一次完成，連點也不會互相覆蓋）。 */
   function changeList(tag: string, action: "remove" | Section) {
+    setUndo(null);
     setList(current => {
       const tags = current.tags.filter(item => item !== tag);
       const negative = current.negative_tags.filter(item => item !== tag);
@@ -579,6 +617,11 @@ export function App() {
           {message && (
             <p className="message" role="status">
               {message}
+              {undo?.message === message && (
+                <button type="button" className="undo" onClick={undoClear}>
+                  復原
+                </button>
+              )}
               <button type="button" className="dismiss" aria-label="關閉訊息" onClick={() => setMessage("")}>
                 ×
               </button>
@@ -671,6 +714,7 @@ export function App() {
           onMode={chooseMode}
           labelOf={labelOf}
           onRemove={tag => changeList(tag, "remove")}
+          onClear={clearList}
           onShowNext={tag => void showNext(tag)}
           canShowNext={Boolean(database?.similar_ready) || !offline}
           onWeights={weights => setList(current => ({ ...current, weights }))}

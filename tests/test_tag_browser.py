@@ -177,3 +177,37 @@ def test_sqlite_remove_keeps_other_lists_untouched(tmp_path):
 
     assert store.get_tags() == [] and store.get_weights() == {}
     assert store.get_tags_of(first) == ["long_hair"]
+
+
+def test_clearing_the_list_and_undoing_it_each_take_one_request():
+    store = MemoryTagListStore()
+    client = TestClient(create_app(danbooru_gateway=EmptyGateway(), ai_provider=NoAi(), tag_list_store=store))
+    client.post("/api/tag-list/items", json={"tag": "long_hair"})
+    client.post("/api/tag-list/items", json={"tag": "smile"})
+    client.post("/api/tag-list/items", json={"tag": "lowres", "section": "negative"})
+    client.put("/api/tag-list/weights", json={"weights": {"long_hair": 1.2}})
+    before = {"tags": ["long_hair", "smile"], "negative_tags": ["lowres"], "weights": {"long_hair": 1.2}}
+
+    cleared = client.put("/api/tag-list/state", json={"tags": [], "negative_tags": []}).json()
+    restored = client.put("/api/tag-list/state", json=before).json()
+
+    assert cleared == {"tags": [], "negative_tags": [], "weights": {}}
+    assert restored == before
+    assert client.put("/api/tag-list/state", json={**before, "weights": {"smile": 9}}).status_code == 422
+
+
+def test_sqlite_replace_active_keeps_order_weights_and_other_lists(tmp_path):
+    store = SqliteStore(tmp_path / "db.sqlite3")
+    store.add_tag("long_hair")
+    first = store.get_active_id()
+    store.create_list("other")  # becomes the active list
+    store.add_tag("smile")
+
+    store.replace_active(["b", "a", "b"], ["a", "lowres"], {"a": 1.3, "lowres": 0.8, "gone": 1.5})
+
+    assert store.get_tags() == ["b", "a"]
+    assert store.get_tags("negative") == ["lowres"]  # a tag in both sections stays positive
+    assert store.get_weights() == {"a": 1.3, "lowres": 0.8}
+    assert store.get_tags_of(first) == ["long_hair"]
+    store.replace_active([], [], {})
+    assert store.get_tags() == [] and store.get_tags("negative") == [] and store.get_weights() == {}

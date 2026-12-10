@@ -71,6 +71,8 @@ type Props = {
   /** 已知的中文名稱（搜尋或瀏覽時看過的 Tag）。 */
   labelOf: (tag: string) => string | undefined;
   onRemove: (tag: string) => void;
+  /** 清空正向與負面 Tag 重新開始（可以從訊息列復原）。 */
+  onClear: () => void;
   onShowNext: (tag: string) => void;
   canShowNext: boolean;
   onWeights: (weights: Record<string, number>) => void;
@@ -159,6 +161,7 @@ export function TagListPanel({
   onMode,
   labelOf,
   onRemove,
+  onClear,
   onShowNext,
   canShowNext,
   onWeights,
@@ -513,6 +516,15 @@ export function TagListPanel({
         <h2>
           已選 <span>{tags.length}</span>
         </h2>
+        <button
+          type="button"
+          className="ghost clear-list"
+          disabled={!tags.length && !negativeTags.length}
+          title="清空正向與負面 Tag，重新開始選（清空後可以復原）"
+          onClick={onClear}
+        >
+          清空重選
+        </button>
         {tagLists && (
           <select
             value={tagLists.active_id}

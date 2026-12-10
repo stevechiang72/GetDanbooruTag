@@ -13,6 +13,7 @@ from ..exporter import ListExporter
 from ..http_helpers import danbooru_required
 from ..models import (
     ActiveListResponse,
+    ActiveListRequest,
     AddTagRequest,
     RemoveTagRequest,
     AnalysisResponse,
@@ -63,6 +64,16 @@ def register(
     def remove_tag_from_list(request: RemoveTagRequest) -> ActiveListResponse:
         """Take one tag out of the active list in one step, so quick toggling never loses another change."""
         tag_list_store.remove_tag(request.tag)
+        return ActiveListResponse(
+            tags=tag_list_store.get_tags("positive"),
+            negative_tags=tag_list_store.get_tags("negative"),
+            weights=tag_list_store.get_weights(),
+        )
+
+    @app.put("/api/tag-list/state", response_model=ActiveListResponse)
+    def replace_active_list(request: ActiveListRequest) -> ActiveListResponse:
+        """Replace the whole active list at once: 「清空」 sends it empty, 「復原」 sends it back."""
+        tag_list_store.replace_active(request.tags, request.negative_tags, request.weights)
         return ActiveListResponse(
             tags=tag_list_store.get_tags("positive"),
             negative_tags=tag_list_store.get_tags("negative"),
