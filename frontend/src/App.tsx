@@ -256,7 +256,7 @@ export function App() {
     const sequence = ++similarSequence.current;
     const signal = replaceAbort(similarAbort);
     setSimilarBase(tag);
-    setMessage(`使用 ${providerName()} 推測相似 Tag…`);
+    setMessage(`正在找與 ${tag} 相似的 Tag…`);
     try {
       const data = await request<SearchPayload>("/api/similar-tags", {
         method: "POST",
@@ -265,11 +265,15 @@ export function App() {
       });
       if (sequence !== similarSequence.current) return;
       setSimilar(data.candidates);
-      setMessage("已產生 AI 推測結果。請確認後再加入。");
+      setMessage(
+        data.candidates.length
+          ? `找到 ${data.candidates.length} 個與 ${tag} 相似的 Tag。`
+          : `本機 Tag 資料庫裡沒有與 ${tag} 相似的 Tag。`,
+      );
       void fillMissingChinese(data.localization_pending, setSimilar, () => sequence === similarSequence.current);
     } catch (error) {
       if (sequence === similarSequence.current && !isAbort(error)) {
-        setMessage(error instanceof Error ? error.message : "AI 服務失敗");
+        setMessage(error instanceof Error ? error.message : "找不到相似 Tag");
       }
     }
   }
@@ -480,7 +484,7 @@ export function App() {
                   <option value="jaccard">Jaccard</option>
                 </select>
               </div>
-              <p>Danbooru 的統計關聯結果，與 AI 語意推測不同。</p>
+              <p>Danbooru 的統計關聯：常一起出現，不一定是同類。</p>
               {cards(related, tag => loadRelated(tag, relatedOrder), `related-${relatedBase}-${relatedOrder}`)}
             </div>
           )}
@@ -488,10 +492,12 @@ export function App() {
             <div className="panel">
               <div className="panel-title">
                 <h2>
-                  相似 Tag <small className="base">與 {similarBase} 語意相近</small>
+                  相似 Tag <small className="base">與 {similarBase} 同類</small>
                 </h2>
               </div>
-              <p>由目前選擇的 AI 推測，並已驗證為 Danbooru 上存在的 Tag。</p>
+              <p>
+                由本機 Tag 資料庫依 Danbooru 的 Tag 群組頁、上下層關係與名稱比對找出，不使用 AI；每個候補後面註明依據。
+              </p>
               {cards(similar, tag => loadRelated(tag, relatedOrder), `similar-${similarBase}`)}
             </div>
           )}

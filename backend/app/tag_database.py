@@ -29,7 +29,7 @@ from .constants import (
     TRANSLATION_MAX_ATTEMPTS,
     TRANSLATION_MIN_POSTS,
 )
-from .errors import RelatedTagsOffline
+from .errors import RelatedTagsOffline, SimilarTagsUnavailable
 from .localization import accepted_localizations
 
 logger = logging.getLogger(__name__)
@@ -37,6 +37,9 @@ logger = logging.getLogger(__name__)
 TRANSLATION_FAILURE_LIMIT = 3
 TRANSLATION_RETRY_DELAY = 30.0
 WORKER_CHECK_INTERVAL = 3600.0
+# What a complete sync stores. A snapshot written by an older version is updated on the next start, and
+# features that need the newer data (Similar Tags) wait for that update.
+CATALOG_FORMAT = "2"
 
 
 class CatalogStore(Protocol):
@@ -45,7 +48,10 @@ class CatalogStore(Protocol):
     def save_catalog_tags(self, tags: list[dict[str, Any]], generation: int) -> int: ...
     def save_catalog_aliases(self, aliases: list[tuple[str, str]], generation: int) -> int: ...
     def save_catalog_other_names(self, names: list[tuple[str, list[str]]], generation: int) -> int: ...
+    def save_catalog_implications(self, implications: list[tuple[str, str]], generation: int) -> int: ...
+    def save_catalog_group_pages(self, pages: list[tuple[str, str]], generation: int) -> int: ...
     def prune_catalog(self, generation: int) -> None: ...
+    def similar_catalog_tags(self, tag: str, limit: int = 20) -> list[dict[str, Any]] | None: ...
     def catalog_counts(self) -> dict[str, int]: ...
     def lookup_catalog(self, names: list[str]) -> list[dict[str, Any]]: ...
     def search_catalog(self, query: str, limit: int = 20) -> list[dict[str, Any]]: ...
@@ -60,6 +66,8 @@ class Downloader(Protocol):
     def tag_pages(self, categories: str, min_posts: int) -> Iterator[list[dict[str, Any]]]: ...
     def alias_pages(self, categories: str) -> Iterator[list[tuple[str, str]]]: ...
     def other_name_pages(self, categories: str, min_posts: int) -> Iterator[list[tuple[str, list[str]]]]: ...
+    def implication_pages(self, categories: str) -> Iterator[list[tuple[str, str]]]: ...
+    def tag_group_pages(self) -> Iterator[list[tuple[str, str]]]: ...
 
 
 class LocalTagGateway:
@@ -151,9 +159,6 @@ class GatedAiProvider:
     def infer_candidates(self, query: str) -> list[dict[str, Any]]:
         return self._call("infer_candidates", query)
 
-    def infer_similar_tags(self, tag: str) -> list[dict[str, Any]]:
-        return self._call("infer_similar_tags", tag)
-
     def infer_scene_tags(self, text: str) -> list[dict[str, Any]]:
         return self._call("infer_scene_tags", text)
 
@@ -176,6 +181,8 @@ SYNC_STAGES = [
     ("named_tags", "角色與作品 Tag"),
     ("aliases", "Tag 別名"),
     ("other_names", "其他語言名稱"),
+    ("implications", "Tag 上下層關係"),
+    ("tag_groups", "Danbooru Tag 群組"),
 ]
 
 
@@ -226,11 +233,19 @@ class TagDatabaseService:
             return {
                 "available": True,
                 "ready": self._ready,
+                "similar_ready": self._ready and state.get("format") == CATALOG_FORMAT,
                 "last_synced_at": _iso(float(last)) if last else None,
                 "counts": self._store.catalog_counts(),
                 "sync": dict(self._sync),
                 "translation": {**self._translation, **progress},
             }
+
+    def similar_tags(self, tag: str) -> list[dict[str, Any]]:
+        """Similar Tags from the snapshot (ADR 0013); never AI. An unknown tag has none."""
+        state = self._store.get_catalog_state()
+        if not self._ready or state.get("format") != CATALOG_FORMAT:
+            raise SimilarTagsUnavailable()
+        return self._store.similar_catalog_tags(tag) or []
 
     def request_sync(self) -> None:
         with self._lock:
@@ -277,8 +292,10 @@ class TagDatabaseService:
         with self._lock:
             if self._sync_requested:
                 return True
-        last = self._store.get_catalog_state().get("last_synced_at")
-        return not self._ready or not last or self._clock() - float(last) > self._max_age
+        state = self._store.get_catalog_state()
+        last = state.get("last_synced_at")
+        outdated = state.get("format") != CATALOG_FORMAT
+        return not self._ready or not last or outdated or self._clock() - float(last) > self._max_age
 
     def sync(self) -> bool:
         """Download a fresh snapshot. Old rows are pruned only after every stage succeeded."""
@@ -299,12 +316,20 @@ class TagDatabaseService:
                 self._downloader.other_name_pages(TAG_DATABASE_GENERAL_CATEGORIES, TAG_DATABASE_GENERAL_MIN_POSTS),
                 self._downloader.other_name_pages(TAG_DATABASE_NAMED_CATEGORIES, TAG_DATABASE_NAMED_MIN_POSTS),
             ),
+            "implications": lambda: self._chain(
+                self._downloader.implication_pages(TAG_DATABASE_GENERAL_CATEGORIES),
+                self._downloader.implication_pages(TAG_DATABASE_NAMED_CATEGORIES),
+            ),
+            # After the aliases stage: group pages often link to an alias, which is resolved on insert.
+            "tag_groups": lambda: self._downloader.tag_group_pages(),
         }
         savers: dict[str, Callable[[list[Any], int], int]] = {
             "general_tags": self._store.save_catalog_tags,
             "named_tags": self._store.save_catalog_tags,
             "aliases": self._store.save_catalog_aliases,
             "other_names": self._store.save_catalog_other_names,
+            "implications": self._store.save_catalog_implications,
+            "tag_groups": self._store.save_catalog_group_pages,
         }
         try:
             for stage, label in SYNC_STAGES:
@@ -318,7 +343,12 @@ class TagDatabaseService:
                         self._sync["saved"] += saved
             self._store.prune_catalog(generation)
             self._store.set_catalog_state(
-                {"generation": str(generation), "ready": "1", "last_synced_at": str(self._clock())}
+                {
+                    "generation": str(generation),
+                    "ready": "1",
+                    "last_synced_at": str(self._clock()),
+                    "format": CATALOG_FORMAT,
+                }
             )
         except InterruptedError:
             with self._lock:

@@ -12,6 +12,9 @@ from collections.abc import Iterable, Iterator
 from contextlib import AbstractContextManager
 from typing import Any
 
+from .tag_group_pages import parse_tag_group_page
+from .tag_similarity import SIMILAR_TOKEN_POOL, SimilarityEvidence, name_tokens, rank_similar
+
 _CJK = re.compile(r"[぀-ヿ㐀-鿿豈-﫿]")
 _SOURCE_NAME = "danbooru_direct"
 _SOURCE_OTHER = "danbooru_other_name"
@@ -47,6 +50,36 @@ def migrate_tag_database(connection: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS tag_catalog_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         -- Tags the background translation could not translate, so a resumed job does not retry them forever.
         CREATE TABLE IF NOT EXISTS tag_translation_misses (tag TEXT PRIMARY KEY, attempts INTEGER NOT NULL);
+        """
+    )
+
+
+def migrate_tag_similarity(connection: sqlite3.Connection) -> None:
+    """Tables behind local Similar Tags (ADR 0013): implications, tag group pages and name words."""
+    connection.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS tag_catalog_implications (
+            antecedent TEXT NOT NULL,
+            consequent TEXT NOT NULL,
+            generation INTEGER NOT NULL,
+            PRIMARY KEY (antecedent, consequent)
+        );
+        CREATE INDEX IF NOT EXISTS tag_catalog_implications_by_consequent ON tag_catalog_implications(consequent);
+        CREATE TABLE IF NOT EXISTS tag_catalog_group_members (
+            page TEXT NOT NULL,
+            section TEXT NOT NULL,
+            cluster INTEGER NOT NULL,
+            tag TEXT NOT NULL,
+            generation INTEGER NOT NULL,
+            PRIMARY KEY (page, section, cluster, tag)
+        );
+        CREATE INDEX IF NOT EXISTS tag_catalog_group_members_by_tag ON tag_catalog_group_members(tag);
+        -- Derived from tag_catalog after every complete sync: each tag's words (long_hair -> long, hair).
+        CREATE TABLE IF NOT EXISTS tag_catalog_tokens (
+            token TEXT NOT NULL,
+            tag TEXT NOT NULL,
+            PRIMARY KEY (token, tag)
+        ) WITHOUT ROWID;
         """
     )
 
@@ -123,16 +156,69 @@ class CatalogStoreMixin:
             )
             return connection.total_changes - before
 
-    def prune_catalog(self, generation: int) -> None:
-        """Drop everything an earlier sync saw that this complete sync did not."""
+    def save_catalog_implications(self, implications: Iterable[tuple[str, str]], generation: int) -> int:
+        """Keep only implications between two tags in the catalog."""
         with self._connect() as connection:
-            for table in ("tag_catalog", "tag_catalog_aliases", "tag_catalog_other_names"):
+            before = connection.total_changes
+            connection.executemany(
+                "INSERT INTO tag_catalog_implications(antecedent, consequent, generation) "
+                "SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM tag_catalog WHERE name = ?) "
+                "AND EXISTS (SELECT 1 FROM tag_catalog WHERE name = ?) "
+                "ON CONFLICT(antecedent, consequent) DO UPDATE SET generation = excluded.generation",
+                [(antecedent, consequent, generation, antecedent, consequent) for antecedent, consequent in implications],
+            )
+            return connection.total_changes - before
+
+    def save_catalog_group_pages(self, pages: Iterable[tuple[str, str]], generation: int) -> int:
+        """Members of Danbooru's tag group pages; links to an alias count as its tag, unknown tags are dropped.
+
+        Run after the aliases stage so the alias table is current.
+        """
+        rows = [
+            (title, member.section, member.cluster, generation, member.tag, member.tag)
+            for title, body in pages
+            for member in parse_tag_group_page(body)
+        ]
+        with self._connect() as connection:
+            before = connection.total_changes
+            connection.executemany(
+                "INSERT INTO tag_catalog_group_members(page, section, cluster, tag, generation) "
+                "SELECT ?, ?, ?, c.name, ? FROM tag_catalog c "
+                "WHERE c.name = COALESCE((SELECT consequent FROM tag_catalog_aliases WHERE antecedent = ?), ?) "
+                "ON CONFLICT(page, section, cluster, tag) DO UPDATE SET generation = excluded.generation",
+                rows,
+            )
+            return connection.total_changes - before
+
+    def prune_catalog(self, generation: int) -> None:
+        """Drop everything an earlier sync saw that this complete sync did not, then rebuild the name words."""
+        with self._connect() as connection:
+            for table in (
+                "tag_catalog",
+                "tag_catalog_aliases",
+                "tag_catalog_other_names",
+                "tag_catalog_implications",
+                "tag_catalog_group_members",
+            ):
                 connection.execute(f"DELETE FROM {table} WHERE generation < ?", (generation,))
             connection.execute(
                 "DELETE FROM tag_catalog_aliases WHERE consequent NOT IN (SELECT name FROM tag_catalog)"
             )
             connection.execute(
                 "DELETE FROM tag_catalog_other_names WHERE tag NOT IN (SELECT name FROM tag_catalog)"
+            )
+            connection.execute(
+                "DELETE FROM tag_catalog_implications WHERE antecedent NOT IN (SELECT name FROM tag_catalog) "
+                "OR consequent NOT IN (SELECT name FROM tag_catalog)"
+            )
+            connection.execute(
+                "DELETE FROM tag_catalog_group_members WHERE tag NOT IN (SELECT name FROM tag_catalog)"
+            )
+            connection.execute("DELETE FROM tag_catalog_tokens")
+            names = [row[0] for row in connection.execute("SELECT name FROM tag_catalog")]
+            connection.executemany(
+                "INSERT OR IGNORE INTO tag_catalog_tokens(token, tag) VALUES (?, ?)",
+                ((token, name) for name in names for token in name_tokens(name)),
             )
 
     # --- reading -----------------------------------------------------------------------------
@@ -142,8 +228,17 @@ class CatalogStoreMixin:
             rows = connection.execute("SELECT category, COUNT(*) AS n FROM tag_catalog GROUP BY category").fetchall()
             aliases = connection.execute("SELECT COUNT(*) FROM tag_catalog_aliases").fetchone()[0]
             others = connection.execute("SELECT COUNT(*) FROM tag_catalog_other_names").fetchone()[0]
+            implications = connection.execute("SELECT COUNT(*) FROM tag_catalog_implications").fetchone()[0]
+            grouped = connection.execute("SELECT COUNT(DISTINCT tag) FROM tag_catalog_group_members").fetchone()[0]
         counts = {str(row["category"]): row["n"] for row in rows}
-        return {"tags": sum(counts.values()), "aliases": aliases, "other_names": others, **{f"category_{k}": v for k, v in counts.items()}}
+        return {
+            "tags": sum(counts.values()),
+            "aliases": aliases,
+            "other_names": others,
+            "implications": implications,
+            "grouped_tags": grouped,
+            **{f"category_{k}": v for k, v in counts.items()},
+        }
 
     def lookup_catalog(self, names: list[str]) -> list[dict[str, Any]]:
         unique = list(dict.fromkeys(name for name in names if name))
@@ -235,6 +330,97 @@ class CatalogStoreMixin:
                         _SOURCE_NAME,
                     )
         return list(results.values())
+
+    # --- similar tags (ADR 0013) -----------------------------------------------------------------
+
+    def similar_catalog_tags(self, tag: str, limit: int = 20) -> list[dict[str, Any]] | None:
+        """Tags like this one from the snapshot alone, best first; None when the tag is not in it."""
+        key = normalize_name(tag)
+        with self._connect() as connection:
+            alias = connection.execute(
+                "SELECT consequent FROM tag_catalog_aliases WHERE antecedent = ?", (key,)
+            ).fetchone()
+            name = alias[0] if alias else key
+            target = connection.execute(
+                "SELECT name, category, post_count FROM tag_catalog WHERE name = ?", (name,)
+            ).fetchone()
+            if target is None:
+                return None
+            evidence = SimilarityEvidence(target=dict(target))
+            bucket = (3, 4) if target["category"] in (3, 4) else (0, 5)
+
+            # Tag group pages: every section the tag appears in, with the other members, the section size and,
+            # for members on the same bullet as the tag, that bullet's size.
+            members = connection.execute(
+                "SELECT page, section, cluster, tag FROM tag_catalog_group_members "
+                "WHERE (page, section) IN (SELECT page, section FROM tag_catalog_group_members WHERE tag = ?)",
+                (name,),
+            ).fetchall()
+            section_tags: dict[tuple[str, str], set[str]] = {}
+            cluster_tags: dict[tuple[str, str, int], set[str]] = {}
+            for row in members:
+                section_tags.setdefault((row["page"], row["section"]), set()).add(row["tag"])
+                cluster_tags.setdefault((row["page"], row["section"], row["cluster"]), set()).add(row["tag"])
+            own_clusters = {key for key, tags in cluster_tags.items() if name in tags}
+            for row in members:
+                cluster_key = (row["page"], row["section"], row["cluster"])
+                evidence.add_section(
+                    row["tag"],
+                    row["page"],
+                    row["section"],
+                    len(section_tags[(row["page"], row["section"])]),
+                    len(cluster_tags[cluster_key]) if cluster_key in own_clusters else 0,
+                )
+
+            # Implications: what this tag implies, what implies it, and the other tags implying the same thing.
+            parents = [row[0] for row in connection.execute(
+                "SELECT consequent FROM tag_catalog_implications WHERE antecedent = ?", (name,)
+            )]
+            children = [row[0] for row in connection.execute(
+                "SELECT antecedent FROM tag_catalog_implications WHERE consequent = ?", (name,)
+            )]
+            for child in children:
+                evidence.add_implication(child, "child", name, family_size=len(children))
+            for parent in parents:
+                evidence.add_implication(parent, "parent", parent)
+                siblings = [row[0] for row in connection.execute(
+                    "SELECT antecedent FROM tag_catalog_implications WHERE consequent = ?", (parent,)
+                )]
+                for sibling in siblings:
+                    evidence.add_implication(sibling, "sibling", parent, family_size=len(siblings))
+
+            # Name words: tags sharing a word, the most used first, within the same kind of tag.
+            tokens = name_tokens(name)
+            placeholders = ",".join("?" for _ in bucket)
+            for token in tokens:
+                for row in connection.execute(
+                    f"SELECT t.tag FROM tag_catalog_tokens t JOIN tag_catalog c ON c.name = t.tag "
+                    f"WHERE t.token = ? AND c.category IN ({placeholders}) ORDER BY c.post_count DESC LIMIT ?",
+                    (token, *bucket, SIMILAR_TOKEN_POOL),
+                ):
+                    evidence.add_token_candidate(row[0])
+
+            candidates = [candidate for candidate in evidence.candidates() if candidate != name]
+            evidence.bucket = bucket
+            infos: dict[str, dict[str, Any]] = {}
+            for start in range(0, len(candidates), 500):
+                chunk = candidates[start : start + 500]
+                marks = ",".join("?" for _ in chunk)
+                for row in connection.execute(
+                    f"SELECT name, category, post_count FROM tag_catalog WHERE name IN ({marks})", chunk
+                ):
+                    infos[row["name"]] = dict(row)
+            words = sorted({token for candidate in [name, *infos] for token in name_tokens(candidate)})
+            frequencies: dict[str, int] = {}
+            for start in range(0, len(words), 500):
+                chunk = words[start : start + 500]
+                marks = ",".join("?" for _ in chunk)
+                for row in connection.execute(
+                    f"SELECT token, COUNT(*) FROM tag_catalog_tokens WHERE token IN ({marks}) GROUP BY token", chunk
+                ):
+                    frequencies[row[0]] = row[1]
+            total = connection.execute("SELECT COUNT(*) FROM tag_catalog").fetchone()[0]
+        return rank_similar(evidence, infos, frequencies, total, limit=limit)
 
     # --- background translation ----------------------------------------------------------------
 

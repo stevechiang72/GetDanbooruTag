@@ -7,6 +7,8 @@ export type Candidate = {
   category?: number | string | null;
   /** Tag 分類（由伺服器依規則判斷），例如 hair、clothing、character。 */
   group?: string;
+  /** 本機「相似 Tag」的依據，例如「Danbooru Tag 群組「hair styles › Tied hair」」。 */
+  similarity_reason?: string;
   localization_source?: "cache" | "ai_inference" | "catalog";
 };
 
@@ -41,6 +43,8 @@ export type Attempt = (action: () => Promise<void>) => Promise<void>;
 export type TagDatabaseStatus = {
   available: boolean;
   ready: boolean;
+  /** 本機資料庫含有找相似 Tag 用的資料（群組頁、上下層關係）。 */
+  similar_ready?: boolean;
   last_synced_at?: string | null;
   counts?: { tags: number; aliases: number; other_names: number; [key: string]: number };
   sync?: { state: "idle" | "running" | "failed"; stage: string | null; saved: number; error: string | null };

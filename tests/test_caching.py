@@ -118,10 +118,6 @@ class CountingAi:
         self.calls.append(("candidates", query))
         return [{"name": "school_uniform"}] if query != "nothing" else []
 
-    def infer_similar_tags(self, tag: str):
-        self.calls.append(("similar", tag))
-        return [{"name": "x"}]
-
     def infer_scene_tags(self, text: str):
         self.calls.append(("scene", text))
         return [{"name": "y"}]
@@ -140,13 +136,12 @@ def test_ai_cache_repeats_no_inference_but_keys_on_provider_and_model():
 
     ai.infer_candidates("制服")
     ai.infer_candidates("制服")
-    ai.infer_similar_tags("a")
     ai.infer_scene_tags("b")
     ai.infer_scene_tags("b")
     settings.values["strata_model"] = "m2"
     ai.infer_candidates("制服")
 
-    assert [call[0] for call in inner.calls] == ["candidates", "similar", "scene", "candidates"]
+    assert [call[0] for call in inner.calls] == ["candidates", "scene", "candidates"]
 
 
 def test_ai_cache_does_not_remember_empty_answers():

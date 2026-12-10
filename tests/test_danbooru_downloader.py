@@ -44,3 +44,21 @@ def test_rate_limiting_is_waited_out():
 def test_a_persistent_failure_raises_danbooru_unavailable():
     with pytest.raises(DanbooruUnavailable):
         list(downloader(lambda request: httpx.Response(503)).other_name_pages("0,5", 1))
+
+
+def test_implications_and_tag_group_pages_ask_for_ids_so_paging_works():
+    seen: list[dict[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.url.params))
+        if request.url.path == "/tag_implications.json":
+            return httpx.Response(200, json=[{"id": 3, "antecedent_name": "cat_ears", "consequent_name": "animal_ears"}])
+        return httpx.Response(200, json=[{"id": 8, "title": "tag_group:hair_styles", "body": "* [[long hair]]"}])
+
+    d = downloader(handler)
+
+    assert list(d.implication_pages("0,5")) == [[("cat_ears", "animal_ears")]]
+    assert list(d.tag_group_pages()) == [[("tag_group:hair_styles", "* [[long hair]]")]]
+    assert all("id" in params["only"].split(",") for params in seen)
+    assert seen[0]["search[status]"] == "active"
+    assert seen[1]["search[title_like]"] == "tag_group:*"

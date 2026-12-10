@@ -102,9 +102,6 @@ class _Ai:
     def infer_scene_tags(self, text: str):
         return []
 
-    def infer_similar_tags(self, tag):
-        return []
-
     def localize_tags(self, tags):
         return []
 

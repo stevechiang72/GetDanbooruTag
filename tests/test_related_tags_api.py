@@ -28,9 +28,6 @@ class NoopAi:
     def infer_scene_tags(self, text: str):
         return []
 
-    def infer_similar_tags(self, tag: str):
-        return []
-
     def localize_tags(self, tags: list[str]):
         raise AssertionError("Related Tags must render before localization completes")
 

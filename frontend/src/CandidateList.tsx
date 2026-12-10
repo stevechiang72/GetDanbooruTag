@@ -8,6 +8,7 @@ const sourceText: Record<string, string> = {
   danbooru_related: "Danbooru 關聯",
   local_mapping: "本機對應",
   ai_inference: "AI 推測",
+  local_similar: "本機相似",
   catalog: "常用 Tag",
 };
 
@@ -75,6 +76,7 @@ export function CandidateList({ items, groups, canRelate, tags, negativeTags, on
               )}
               {sourceText[item.source] ?? item.source}
               {item.post_count ? ` · ${item.post_count.toLocaleString()} posts` : ""}
+              {item.similarity_reason ? ` · ${item.similarity_reason}` : ""}
             </small>
           </div>
           <div className="candidate-actions">
@@ -97,7 +99,11 @@ export function CandidateList({ items, groups, canRelate, tags, negativeTags, on
                 相關
               </button>
             )}
-            <button className="ghost" title="請 AI 推測語意相近的 Tag" onClick={() => onSimilar(item.name)}>
+            <button
+              className="ghost"
+              title="從 Danbooru 的 Tag 群組、上下層關係與名稱找同類 Tag（本機，不用 AI）"
+              onClick={() => onSimilar(item.name)}
+            >
               相似
             </button>
           </div>

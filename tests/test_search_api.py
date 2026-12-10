@@ -33,9 +33,6 @@ class RecordingAiProvider:
     def infer_scene_tags(self, text: str):
         return []
 
-    def infer_similar_tags(self, tag: str):
-        return []
-
     def localize_tags(self, tags: list[str]):
         self.localization_calls.append(list(tags))
         return []

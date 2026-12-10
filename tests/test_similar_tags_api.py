@@ -1,72 +1,75 @@
 from fastapi.testclient import TestClient
 
+from backend.app.errors import SimilarTagsUnavailable
 from backend.app.main import create_app
-from tests.fakes import EmptyGateway
+from tests.fakes import EmptyGateway, NoopAiProvider
 
 
-class RecordingAiProvider:
+class RecordingAi(NoopAiProvider):
+    """Records every AI inference call; Similar Tags must never make one."""
+
     def __init__(self):
         self.calls: list[str] = []
-        self.localize_calls: list[list[str]] = []
 
     def infer_candidates(self, query: str):
+        self.calls.append("infer_candidates")
         return []
 
     def infer_scene_tags(self, text: str):
-        return []
-
-    def infer_similar_tags(self, tag: str):
-        self.calls.append(tag)
-        return [
-            {
-                "name": "long_hair",
-                "chinese_name": "長髮",
-                "description": "較長的頭髮",
-                "source": "ai_inference",
-            }
-        ]
-
-    def localize_tags(self, tags: list[str]):
-        self.localize_calls.append(list(tags))
+        self.calls.append("infer_scene_tags")
         return []
 
 
-class FailingAiProvider(RecordingAiProvider):
-    def infer_scene_tags(self, text: str):
-        return []
+class FakeService:
+    def __init__(self, answer=None, unavailable=False):
+        self.answer = answer or []
+        self.unavailable = unavailable
+        self.asked: list[str] = []
 
-    def infer_similar_tags(self, tag: str):
-        raise RuntimeError("Strata connection failed")
+    def similar_tags(self, tag: str):
+        self.asked.append(tag)
+        if self.unavailable:
+            raise SimilarTagsUnavailable()
+        return self.answer
+
+    def status(self):
+        return {"available": True, "ready": True}
 
 
-def test_similar_tags_are_generated_only_by_explicit_request():
-    ai = RecordingAiProvider()
-    client = TestClient(create_app(danbooru_gateway=EmptyGateway(), ai_provider=ai))
+def build(service, ai=None):
+    return TestClient(
+        create_app(danbooru_gateway=EmptyGateway(), ai_provider=ai or RecordingAi(), tag_database_service=service)
+    )
 
-    response = client.post("/api/similar-tags", json={"tag": "blue_hair"})
+
+def test_similar_tags_come_from_the_local_database_and_never_ask_ai():
+    ai = RecordingAi()
+    service = FakeService(
+        [{"name": "very_long_hair", "category": 0, "post_count": 5, "source": "local_similar", "similarity_reason": "名稱相近"}]
+    )
+
+    response = build(service, ai).post("/api/similar-tags", json={"tag": "long_hair"})
 
     assert response.status_code == 200
-    body = response.json()
-    assert body["candidates"] == [
-        {
-            "name": "long_hair",
-            "chinese_name": "長髮",
-            "description": "較長的頭髮",
-            "source": "ai_inference",
-            "category": "general",
-            "post_count": 10,
-            "localization_source": "ai_inference",
-            "group": "hair",
-        }
-    ]
-    assert ai.calls == ["blue_hair"]
-    assert ai.localize_calls == []
+    candidate = response.json()["candidates"][0]
+    assert candidate["name"] == "very_long_hair"
+    assert candidate["source"] == "local_similar"
+    assert candidate["similarity_reason"] == "名稱相近"
+    assert candidate["group"] == "hair"
+    assert service.asked == ["long_hair"]
+    assert ai.calls == []
 
 
-def test_similar_tags_failure_is_reported_without_provider_fallback():
-    client = TestClient(create_app(danbooru_gateway=EmptyGateway(), ai_provider=FailingAiProvider()))
+def test_similar_tags_wait_for_the_local_database_instead_of_falling_back_to_ai():
+    ai = RecordingAi()
+    response = build(FakeService(unavailable=True), ai).post("/api/similar-tags", json={"tag": "long_hair"})
 
-    response = client.post("/api/similar-tags", json={"tag": "blue_hair"})
+    assert response.status_code == 409
+    assert "本機 Tag 資料庫" in response.json()["detail"]
+    assert ai.calls == []
 
-    assert response.status_code == 502
-    assert response.json()["detail"] == "無法連線至目前選擇的 AI 服務。請查看本機錯誤報告。"
+
+def test_apps_without_a_tag_database_cannot_find_similar_tags():
+    client = TestClient(create_app(danbooru_gateway=EmptyGateway(), ai_provider=NoopAiProvider()))
+
+    assert client.post("/api/similar-tags", json={"tag": "long_hair"}).status_code == 409

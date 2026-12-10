@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from . import backup
-from .catalog_store import CatalogStoreMixin, migrate_tag_database
+from .catalog_store import CatalogStoreMixin, migrate_tag_database, migrate_tag_similarity
 from .constants import DEFAULT_OPENROUTER_MODEL, DEFAULT_TAG_LIST_NAME
 from .errors import DuplicateListName
 
@@ -125,6 +125,11 @@ class SqliteStore(CatalogStoreMixin):
     def _migration_3_tag_database(connection: sqlite3.Connection) -> None:
         # The local Tag Database snapshot (ADR 0011); see catalog_store.py.
         migrate_tag_database(connection)
+
+    @staticmethod
+    def _migration_4_tag_similarity(connection: sqlite3.Connection) -> None:
+        # Local Similar Tags (ADR 0013): implications, tag group pages and name words.
+        migrate_tag_similarity(connection)
 
     @staticmethod
     def _migration_2_tag_stats(connection: sqlite3.Connection) -> None:
@@ -482,4 +487,5 @@ SqliteStore.MIGRATIONS = [
     SqliteStore._migration_1_baseline,
     SqliteStore._migration_2_tag_stats,
     SqliteStore._migration_3_tag_database,
+    SqliteStore._migration_4_tag_similarity,
 ]

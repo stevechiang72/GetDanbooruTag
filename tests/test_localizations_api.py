@@ -14,9 +14,6 @@ class BatchLocalizer:
     def infer_scene_tags(self, text: str):
         return []
 
-    def infer_similar_tags(self, tag: str):
-        return []
-
     def forget_localization_misses(self, tags: list[str]):
         return None
 

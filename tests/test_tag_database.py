@@ -50,6 +50,12 @@ class FakeDownloader:
         else:
             yield [("hatsune_miku", ["初音未来", "初音ミク"])]
 
+    def implication_pages(self, categories: str):
+        yield []
+
+    def tag_group_pages(self):
+        yield []
+
 
 class TranslatingAi(NoopAiProvider):
     def __init__(self, fail: bool = False, skip: tuple[str, ...] = ()):
@@ -319,3 +325,113 @@ def test_pausing_during_a_batch_stops_after_it(tmp_path):
 
     assert len(ai.calls) == 1
     assert service.status()["translation"]["state"] == "paused"
+
+
+HAIR_STYLES = """[See [[tag groups]].]
+
+h4#length. Length and volume
+
+* !post #1: [[very short hair]] - hair that does not go past the jaw
+* [[long hair]]
+* [[Very long hair|very long]]
+
+h6#tied. Tied hair
+
+* [[twintails]]
+** [[low twintails]]
+* [[ponytail]]
+* [[seifuku]] ([[side ponytail]])
+
+h4#related. Related tag groups
+
+* [[tag group:hair color]]
+* [[hair ornament]]
+"""
+
+SIMILAR_GENERAL = GENERAL + [
+    {"name": name, "category": 0, "post_count": count}
+    for name, count in [
+        ("very_short_hair", 800),
+        ("twintails", 6000),
+        ("low_twintails", 900),
+        ("ponytail", 5500),
+        ("side_ponytail", 1200),
+        ("long_sleeves", 9000),
+        ("animal_ears", 8000),
+        ("cat_ears", 4000),
+        ("fox_ears", 2000),
+        ("rabbit_ears", 2500),
+        ("cat_tail", 1500),
+        ("lonely_tag", 50),
+    ]
+]
+
+
+class SimilarDownloader(FakeDownloader):
+    def __init__(self):
+        super().__init__(general=SIMILAR_GENERAL)
+
+    def implication_pages(self, categories: str):
+        if categories == "0,5":
+            yield [("cat_ears", "animal_ears"), ("fox_ears", "animal_ears"), ("rabbit_ears", "animal_ears")]
+
+    def tag_group_pages(self):
+        yield [("tag_group:hair_styles", HAIR_STYLES)]
+
+
+def similar_names(service, tag: str) -> list[str]:
+    return [item["name"] for item in service.similar_tags(tag)]
+
+
+def test_similar_tags_wait_for_a_snapshot_with_similarity_data(tmp_path):
+    from backend.app.errors import SimilarTagsUnavailable
+
+    store, service = make(tmp_path, SimilarDownloader())
+    with pytest.raises(SimilarTagsUnavailable):
+        service.similar_tags("long_hair")
+
+    service.sync()
+    store.set_catalog_state({"format": "1"})  # a snapshot written by the previous version
+
+    with pytest.raises(SimilarTagsUnavailable):
+        service.similar_tags("long_hair")
+    assert service._needs_sync()
+    assert service.status()["similar_ready"] is False
+
+
+def test_similar_tags_use_group_pages_implications_and_rare_shared_words(tmp_path):
+    store, service = make(tmp_path, SimilarDownloader())
+    service.sync()
+
+    long_hair = service.similar_tags("long_hair")
+    names = [item["name"] for item in long_hair]
+    # Same section of the hair styles page first; a shared common word alone ranks low.
+    assert names[:2] == ["very_long_hair", "very_short_hair"]
+    assert names.index("long_sleeves") > names.index("very_short_hair")
+    assert long_hair[0]["source"] == "local_similar"
+    assert "hair styles" in long_hair[1]["similarity_reason"]
+
+    # The same bullet is the strongest tie; a link to an alias (seifuku) resolves to its tag.
+    assert similar_names(service, "twintails")[0] == "low_twintails"
+    assert "side_ponytail" in similar_names(service, "ponytail")
+    # Implication siblings and the parent, then words.
+    cat = similar_names(service, "cat_ears")
+    assert set(cat[:3]) == {"animal_ears", "fox_ears", "rabbit_ears"}
+    assert "cat_tail" in cat
+
+
+def test_similar_tags_accept_aliases_and_return_nothing_without_evidence(tmp_path):
+    _, service = make(tmp_path, SimilarDownloader())
+    service.sync()
+
+    assert similar_names(service, "long_hairs")[:1] == ["very_long_hair"]
+    assert similar_names(service, "lonely_tag") == []
+    assert similar_names(service, "not_in_the_database") == []
+
+
+def test_links_in_related_sections_and_other_wiki_pages_are_ignored(tmp_path):
+    store, service = make(tmp_path, SimilarDownloader())
+    service.sync()
+
+    assert "hair_ornament" not in similar_names(service, "long_hair")[:3]
+    assert store.catalog_counts()["grouped_tags"] == 8

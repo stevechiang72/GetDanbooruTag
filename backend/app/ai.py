@@ -44,9 +44,6 @@ class ConfiguredAiProvider:
     def infer_candidates(self, query: str) -> list[dict[str, Any]]:
         return self._request(query, "將此中文或英文概念轉成可能存在的 Danbooru 英文標籤")
 
-    def infer_similar_tags(self, tag: str) -> list[dict[str, Any]]:
-        return self._request(tag, "列出語意相近、可能存在的 Danbooru 英文標籤")
-
     def infer_scene_tags(self, text: str) -> list[dict[str, Any]]:
         return self._request(
             text,
@@ -256,9 +253,6 @@ class CachingAiProvider:
 
     def infer_candidates(self, query: str) -> list[dict[str, Any]]:
         return self._cached("infer_candidates", query)
-
-    def infer_similar_tags(self, tag: str) -> list[dict[str, Any]]:
-        return self._cached("infer_similar_tags", tag)
 
     def infer_scene_tags(self, text: str) -> list[dict[str, Any]]:
         return self._cached("infer_scene_tags", text)

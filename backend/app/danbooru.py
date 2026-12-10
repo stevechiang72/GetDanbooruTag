@@ -290,3 +290,27 @@ class DanbooruDownloader:
                 for item in page
                 if isinstance(item.get("title"), str) and isinstance(item.get("other_names"), list)
             ]
+
+    def implication_pages(self, categories: str) -> Iterator[list[tuple[str, str]]]:
+        """Active implications (antecedent implies consequent) whose consequent is in the given categories."""
+        params = {
+            "search[status]": "active",
+            "search[consequent_tag][category]": categories,
+            "only": "id,antecedent_name,consequent_name",
+        }
+        for page in self._pages("/tag_implications.json", params):
+            yield [
+                (item["antecedent_name"], item["consequent_name"])
+                for item in page
+                if isinstance(item.get("antecedent_name"), str) and isinstance(item.get("consequent_name"), str)
+            ]
+
+    def tag_group_pages(self) -> Iterator[list[tuple[str, str]]]:
+        """Danbooru's hand-made tag group wiki pages (tag_group:...), as (title, DText body)."""
+        params = {"search[title_like]": "tag_group:*", "search[is_deleted]": "false", "only": "id,title,body"}
+        for page in self._pages("/wiki_pages.json", params):
+            yield [
+                (item["title"], item["body"])
+                for item in page
+                if isinstance(item.get("title"), str) and isinstance(item.get("body"), str)
+            ]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
@@ -20,7 +21,7 @@ from ..models import (
     SimilarTagsRequest,
     TagGroupsResponse,
 )
-from ..errors import RelatedTagsOffline
+from ..errors import RelatedTagsOffline, SimilarTagsUnavailable
 from ..localization import accepted_localizations
 from ..protocols import AiProvider, LocalizationStore, MappingStore, SettingsStore, TagGateway
 from ..tag_groups import BROWSABLE_GROUPS, CATALOG, GROUPS, classify
@@ -46,6 +47,7 @@ def register(
     mapping_store: MappingStore,
     localization_store: LocalizationStore,
     settings_store: SettingsStore,
+    similar_tags: Callable[[str], list[dict[str, Any]]] | None = None,
 ) -> None:
     def attach_cached_chinese(
         candidates: list[dict[str, Any]],
@@ -134,11 +136,17 @@ def register(
         return SearchResponse(candidates=_with_groups(enriched), localization_pending=pending)
 
     @app.post("/api/similar-tags", response_model=SearchResponse)
-    def similar_tags(request: SimilarTagsRequest) -> SearchResponse:
-        inferred = ask_ai(lambda: ai_provider.infer_similar_tags(request.tag), "similar tags")
-        with danbooru_required():
-            verified = verify_inferred(inferred)
-        enriched, pending = attach_cached_chinese(verified)
+    def find_similar_tags(request: SimilarTagsRequest) -> SearchResponse:
+        """Similar Tags from the local Tag Database (ADR 0013); never AI."""
+        try:
+            if similar_tags is None:
+                raise SimilarTagsUnavailable()
+            candidates = similar_tags(request.tag)
+        except SimilarTagsUnavailable:
+            raise HTTPException(
+                status_code=409, detail="相似 Tag 要等本機 Tag 資料庫下載（或更新）完成後才能使用，請稍候。"
+            ) from None
+        enriched, pending = attach_cached_chinese(candidates)
         return SearchResponse(candidates=_with_groups(enriched), localization_pending=pending)
 
     @app.post("/api/related-tags", response_model=SearchResponse)
