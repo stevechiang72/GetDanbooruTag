@@ -5,7 +5,8 @@ import { SettingsModal } from "./SettingsModal";
 import { TagListPanel } from "./TagListPanel";
 import { groupLabel } from "./groups";
 import { databaseSummary, isDatabaseBusy } from "./tagDatabase";
-import type { Candidate, Settings, TagDatabaseStatus, TagGroup } from "./types";
+import { PROVIDER_NAMES } from "./types";
+import type { Candidate, Provider, Settings, TagDatabaseStatus, TagGroup } from "./types";
 
 type SearchPayload = {
   candidates: Candidate[];
@@ -21,7 +22,7 @@ type LocalizationsPayload = {
     localization_source: "cache" | "ai_inference";
   }>;
   missing_tags: string[];
-  provider: "strata" | "gemini";
+  provider: Provider;
   localization_warning?: string | null;
 };
 
@@ -103,7 +104,7 @@ export function App() {
     }
   }
 
-  const providerName = () => (settings?.inference_provider === "gemini" ? "Gemini" : "本機 Strata");
+  const providerName = () => PROVIDER_NAMES[settings?.inference_provider ?? "strata"];
 
   /** 中文資料另外補上：進度顯示在面板標題旁，不佔用上方的狀態訊息，只有失敗才會提示。 */
   async function fillMissingChinese(

@@ -12,7 +12,7 @@ from typing import Any
 
 from . import backup
 from .catalog_store import CatalogStoreMixin, migrate_tag_database
-from .constants import DEFAULT_TAG_LIST_NAME
+from .constants import DEFAULT_OPENROUTER_MODEL, DEFAULT_TAG_LIST_NAME
 from .errors import DuplicateListName
 
 
@@ -171,6 +171,7 @@ class SqliteStore(CatalogStoreMixin):
             "strata_model": "qwen3.8-flash-next-coder-iq1_m",
             "strata_endpoint": "http://127.0.0.1:8080",
             "gemini_model": "gemini-2.5-flash",
+            "openrouter_model": DEFAULT_OPENROUTER_MODEL,
         }
         with self._connect() as connection:
             rows = connection.execute("SELECT key, value FROM settings").fetchall()

@@ -8,6 +8,8 @@ from fastapi import Query
 from pydantic import BaseModel, Field, field_validator
 
 from .constants import (
+    DEFAULT_OPENROUTER_MODEL,
+    ProviderName,
     LOCALIZATION_REQUEST_LIMIT,
     PROMPT_AFFIX_LIMIT,
     SCENE_DESCRIPTION_LIMIT,
@@ -38,7 +40,7 @@ class LocalizationsRequest(BaseModel):
 class LocalizationsResponse(BaseModel):
     localizations: list[dict[str, str]]
     missing_tags: list[str]
-    provider: Literal["strata", "gemini"]
+    provider: ProviderName
     localization_warning: str | None = None
 
 
@@ -178,20 +180,27 @@ class RestoreResponse(BaseModel):
 
 
 class SettingsRequest(BaseModel):
-    inference_provider: Literal["gemini", "strata"]
+    inference_provider: ProviderName
     strata_model: str = Field(max_length=200)
     strata_endpoint: str = Field(default="http://127.0.0.1:8080", max_length=500, pattern=r"^https?://[^\s/?#]+[^\s]*$")
     # The model name becomes part of the Gemini URL path, so only plain identifier characters are allowed.
     gemini_model: str = Field(default="gemini-2.5-flash", max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    # OpenRouter model ids look like author/model or author/model:variant; they go in the JSON body and,
+    # for the connection test, in the URL path, so the same plain characters plus / and : are allowed.
+    openrouter_model: str = Field(
+        default=DEFAULT_OPENROUTER_MODEL, max_length=200, pattern=r"^[A-Za-z0-9][A-Za-z0-9._/:-]*$"
+    )
 
 
 class SettingsResponse(BaseModel):
-    inference_provider: Literal["gemini", "strata"]
+    inference_provider: ProviderName
     strata_model: str
     strata_endpoint: str
     gemini_model: str
+    openrouter_model: str
     danbooru_credentials_configured: bool
     gemini_credentials_configured: bool
+    openrouter_credentials_configured: bool
 
 
 class ConnectionTestResponse(BaseModel):

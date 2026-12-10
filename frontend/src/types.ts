@@ -17,13 +17,23 @@ export type TagGroup = {
   browsable: boolean;
 };
 
+export type Provider = "strata" | "gemini" | "openrouter";
+
+export const PROVIDER_NAMES: Record<Provider, string> = {
+  strata: "本機 Strata",
+  gemini: "Gemini",
+  openrouter: "OpenRouter",
+};
+
 export type Settings = {
-  inference_provider: "strata" | "gemini";
+  inference_provider: Provider;
   strata_model: string;
   strata_endpoint: string;
   gemini_model: string;
+  openrouter_model: string;
   danbooru_credentials_configured: boolean;
   gemini_credentials_configured: boolean;
+  openrouter_credentials_configured: boolean;
 };
 
 export type Attempt = (action: () => Promise<void>) => Promise<void>;

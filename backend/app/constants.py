@@ -1,6 +1,7 @@
 """Limits and lookup tables shared by the API modules."""
 
 import re
+from typing import Literal
 
 LOCALIZATION_REQUEST_LIMIT = 20
 LOCALIZATION_BATCH_SIZE = 5
@@ -32,4 +33,10 @@ TRANSLATION_CATEGORY = 0
 TRANSLATION_MIN_POSTS = 100
 TRANSLATION_MAX_ATTEMPTS = 2
 # Tags per translation request in the background job and the most localize_tags accepts per provider.
-TRANSLATION_BATCH_SIZES = {"strata": 5, "gemini": 25}
+TRANSLATION_BATCH_SIZES = {"strata": 5, "gemini": 25, "openrouter": 25}
+
+# AI providers the user can select (ADR 0001, 0012) and how the UI and messages name them.
+ProviderName = Literal["strata", "gemini", "openrouter"]
+PROVIDER_NAMES: dict[str, str] = {"strata": "本機 Strata", "gemini": "Gemini", "openrouter": "OpenRouter"}
+OPENROUTER_API = "https://openrouter.ai/api/v1"
+DEFAULT_OPENROUTER_MODEL = "google/gemini-2.5-flash"

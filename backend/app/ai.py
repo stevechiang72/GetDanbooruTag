@@ -1,4 +1,4 @@
-"""AI providers (Strata, Gemini) and the cache around them (ADR 0001, 0006, 0009)."""
+"""AI providers (Strata, Gemini, OpenRouter) and the cache around them (ADR 0001, 0006, 0009)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 
 from .cache import TtlCache
-from .constants import LOCALIZATION_BATCH_SIZE, TRANSLATION_BATCH_SIZES
+from .constants import LOCALIZATION_BATCH_SIZE, OPENROUTER_API, TRANSLATION_BATCH_SIZES
 from .credentials import WindowsCredentialStore
 from .sqlite_store import SqliteStore
 
@@ -102,6 +102,15 @@ class ConfiguredAiProvider:
         settings = self.settings.get()
         if settings["inference_provider"] == "strata":
             response = self._client.get(f"{settings['strata_endpoint'].rstrip('/')}/v1/models", timeout=8)
+        elif settings["inference_provider"] == "openrouter":
+            # The key check is free; the model page answers 404 for a misspelled model (a :variant suffix is
+            # not part of the path).
+            key = self._openrouter_key()
+            self._client.get(
+                f"{OPENROUTER_API}/key", headers={"Authorization": f"Bearer {key}"}, timeout=8
+            ).raise_for_status()
+            model = settings.get("openrouter_model", "").split(":", 1)[0]
+            response = self._client.get(f"{OPENROUTER_API}/models/{model}/endpoints", timeout=8)
         else:
             api_key = self.credentials.get_secret("gemini_api_key")
             if not api_key:
@@ -144,30 +153,54 @@ class ConfiguredAiProvider:
         settings = self.settings.get()
         if settings["inference_provider"] == "strata":
             return self._strata(prompt, settings)
+        if settings["inference_provider"] == "openrouter":
+            return self._openrouter(prompt, settings)
         return self._gemini(prompt, settings)
 
     def _strata(self, prompt: str, settings: dict[str, str]) -> dict[str, Any]:
         endpoint = settings["strata_endpoint"].rstrip("/")
         payload: dict[str, Any] = {
             "model": settings["strata_model"],
-            "stream": False,
-            "temperature": 0,
             "frequency_penalty": STRATA_FREQUENCY_PENALTY,
             # Strata serves a reasoning model; thinking pushes a 5-tag batch past the client timeout.
             "chat_template_kwargs": {"enable_thinking": False},
+        }
+        return self._chat_completion(f"{endpoint}/v1/chat/completions", {}, payload, prompt)
+
+    def _openrouter(self, prompt: str, settings: dict[str, str]) -> dict[str, Any]:
+        """OpenRouter speaks the OpenAI chat API; the key goes in the Authorization header, never the URL."""
+        headers = {"Authorization": f"Bearer {self._openrouter_key()}"}
+        payload = {"model": settings["openrouter_model"]}
+        return self._chat_completion(f"{OPENROUTER_API}/chat/completions", headers, payload, prompt)
+
+    def _openrouter_key(self) -> str:
+        api_key = self.credentials.get_secret("openrouter_api_key")
+        if not api_key:
+            raise RuntimeError("OpenRouter API key is not configured")
+        return api_key
+
+    def _chat_completion(
+        self, url: str, headers: dict[str, str], extra: dict[str, Any], prompt: str
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            **extra,
+            "stream": False,
+            "temperature": 0,
             "messages": [{"role": "user", "content": prompt}],
         }
-        # Other OpenAI-compatible servers (LM Studio) reject json_object; remember that per endpoint and go without.
-        if endpoint not in self._no_json_object:
+        # Some OpenAI-compatible servers (LM Studio) and some OpenRouter models reject json_object; remember
+        # that per server and model and go without.
+        feature_key = f"{url} {payload['model']}"
+        if feature_key not in self._no_json_object:
             payload["response_format"] = {"type": "json_object"}
-        response = self._client.post(f"{endpoint}/v1/chat/completions", json=payload)
+        response = self._client.post(url, headers=headers, json=payload)
         # Only a rejection that names the feature means that; a bad model name or an oversized prompt is
-        # also a 400 and must not cost this endpoint its structured output until the next restart.
+        # also a 400 and must not cost this server its structured output until the next restart.
         rejected = any(word in response.text for word in ("response_format", "json_object"))
         if response.status_code == 400 and "response_format" in payload and rejected:
-            self._no_json_object.add(endpoint)
+            self._no_json_object.add(feature_key)
             del payload["response_format"]
-            response = self._client.post(f"{endpoint}/v1/chat/completions", json=payload)
+            response = self._client.post(url, headers=headers, json=payload)
         response.raise_for_status()
         return parse_json_answer(response.json()["choices"][0]["message"]["content"])
 

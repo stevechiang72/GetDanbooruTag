@@ -1,6 +1,13 @@
 import { useRef, useState } from "react";
 import { request } from "./api";
-import type { Settings, TagDatabaseStatus } from "./types";
+import type { Provider, Settings, TagDatabaseStatus } from "./types";
+
+type KeyProvider = "gemini" | "openrouter";
+
+const KEY_LABELS: Record<KeyProvider, { title: string; hint: string }> = {
+  gemini: { title: "Gemini API Key", hint: "在 Google AI Studio 建立。" },
+  openrouter: { title: "OpenRouter API Key", hint: "在 openrouter.ai 的 Keys 頁面建立（以 sk-or- 開頭）。" },
+};
 
 type RestoreSummary = {
   applied: boolean;
@@ -57,10 +64,11 @@ export function SettingsModal({ settings, onClose, onSettings, onRestored, setMe
     const data = new FormData(form.current ?? undefined);
     return {
       ...settings,
-      inference_provider: data.get("provider") as "strata" | "gemini",
+      inference_provider: data.get("provider") as Provider,
       strata_model: String(data.get("strata_model")),
       strata_endpoint: String(data.get("strata_endpoint")),
       gemini_model: String(data.get("gemini_model")),
+      openrouter_model: String(data.get("openrouter_model")).trim(),
     };
   }
 
@@ -85,18 +93,18 @@ export function SettingsModal({ settings, onClose, onSettings, onRestored, setMe
     }).finally(() => setTesting(false));
   }
 
-  function saveGeminiKey(event: React.FormEvent<HTMLFormElement>) {
+  function saveKey(provider: KeyProvider, event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const target = event.currentTarget;
     const data = new FormData(target);
     return attempt(async () => {
-      await request("/api/credentials/gemini", {
+      await request(`/api/credentials/${provider}`, {
         method: "PUT",
-        body: JSON.stringify({ api_key: String(data.get("gemini_key")) }),
+        body: JSON.stringify({ api_key: String(data.get("api_key")).trim() }),
       });
-      onSettings({ ...settings, gemini_credentials_configured: true });
+      onSettings({ ...settings, [`${provider}_credentials_configured`]: true });
       target.reset();
-      setStatus({ text: "Gemini API Key 已保存到 Windows Credential Manager。", ok: true });
+      setStatus({ text: `${KEY_LABELS[provider].title} 已保存到 Windows Credential Manager。`, ok: true });
     });
   }
 
@@ -166,6 +174,7 @@ export function SettingsModal({ settings, onClose, onSettings, onRestored, setMe
           <select name="provider" defaultValue={settings.inference_provider}>
             <option value="strata">本機 Strata</option>
             <option value="gemini">Gemini</option>
+            <option value="openrouter">OpenRouter</option>
           </select>
         </label>
         <label>
@@ -180,18 +189,40 @@ export function SettingsModal({ settings, onClose, onSettings, onRestored, setMe
           Gemini 模型
           <input name="gemini_model" defaultValue={settings.gemini_model} />
         </label>
-        <p>Gemini 會把本次文字查詢傳送至 Google；本機 Strata 不會。系統不會自動切換供應商。</p>
+        <label>
+          OpenRouter 模型
+          <input
+            name="openrouter_model"
+            defaultValue={settings.openrouter_model}
+            placeholder="例如 google/gemini-2.5-flash"
+            pattern="[A-Za-z0-9][A-Za-z0-9._\/:\-]*"
+            title="OpenRouter 上的模型 ID，例如 google/gemini-2.5-flash"
+            spellCheck={false}
+            autoComplete="off"
+          />
+        </label>
+        <p>
+          Gemini 會把文字查詢傳送至 Google；OpenRouter 會傳送至 OpenRouter 與它轉送的模型供應商；本機 Strata
+          不會傳出去。背景翻譯也使用這裡選的供應商。系統不會自動切換供應商。
+        </p>
         <button>儲存設定</button>
         <button type="button" className="ghost" disabled={testing} onClick={testConnection}>
           {testing ? "測試中…" : "儲存並測試連線"}
         </button>
       </form>
-      <form className="credential" onSubmit={saveGeminiKey}>
-        <h3>Gemini API Key</h3>
-        <p>{settings.gemini_credentials_configured ? "已設定（不會顯示原值）" : "尚未設定"}</p>
-        <input name="gemini_key" type="password" placeholder="貼上新的 API Key" required />
-        <button>儲存到 Windows Credential Manager</button>
-      </form>
+      <div className="credentials">
+        {(["openrouter", "gemini"] as const).map(provider => (
+          <form key={provider} className="credential" onSubmit={event => saveKey(provider, event)}>
+            <h3>{KEY_LABELS[provider].title}</h3>
+            <p>
+              {settings[`${provider}_credentials_configured`] ? "已設定（不會顯示原值）" : "尚未設定"}。
+              {KEY_LABELS[provider].hint}
+            </p>
+            <input name="api_key" type="password" placeholder="貼上新的 API Key" autoComplete="off" required />
+            <button>儲存到 Windows Credential Manager</button>
+          </form>
+        ))}
+      </div>
       {database?.available && (
         <div className="credential backup">
           <h3>本機 Tag 資料庫</h3>

@@ -6,6 +6,7 @@ import logging
 
 from fastapi import FastAPI, HTTPException
 
+from ..constants import DEFAULT_OPENROUTER_MODEL, PROVIDER_NAMES
 from ..http_helpers import selected_provider
 from ..models import (
     BackupResponse,
@@ -33,12 +34,14 @@ def register(
     def settings_response() -> SettingsResponse:
         settings = settings_store.get()
         return SettingsResponse(
-            inference_provider="gemini" if settings["inference_provider"] == "gemini" else "strata",
+            inference_provider=selected_provider(settings_store)[0],
             strata_model=settings["strata_model"],
             strata_endpoint=settings.get("strata_endpoint", "http://127.0.0.1:8080"),
             gemini_model=settings.get("gemini_model", "gemini-2.5-flash"),
+            openrouter_model=settings.get("openrouter_model", DEFAULT_OPENROUTER_MODEL),
             danbooru_credentials_configured=credential_store.is_configured("danbooru_api_key"),
             gemini_credentials_configured=credential_store.is_configured("gemini_api_key"),
+            openrouter_credentials_configured=credential_store.is_configured("openrouter_api_key"),
         )
 
     def require_backup_store() -> BackupStore:
@@ -73,7 +76,7 @@ def register(
     def test_ai_connection() -> ConnectionTestResponse:
         """Check the saved settings against the selected provider, so a typo shows up before the first search."""
         provider, _ = selected_provider(settings_store)
-        name = "Gemini" if provider == "gemini" else "本機 Strata"
+        name = PROVIDER_NAMES[provider]
         try:
             ai_provider.check_connection()
         except Exception as error:
@@ -84,6 +87,11 @@ def register(
     @app.put("/api/credentials/gemini", response_model=CredentialStatusResponse)
     def set_gemini_credential(request: CredentialRequest) -> CredentialStatusResponse:
         credential_store.set("gemini_api_key", request.api_key)
+        return CredentialStatusResponse(configured=True)
+
+    @app.put("/api/credentials/openrouter", response_model=CredentialStatusResponse)
+    def set_openrouter_credential(request: CredentialRequest) -> CredentialStatusResponse:
+        credential_store.set("openrouter_api_key", request.api_key)
         return CredentialStatusResponse(configured=True)
 
     @app.put("/api/credentials/danbooru", response_model=CredentialStatusResponse)

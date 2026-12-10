@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .constants import DEFAULT_TAG_LIST_NAME
+from .constants import DEFAULT_OPENROUTER_MODEL, DEFAULT_TAG_LIST_NAME
 
 
 class MemoryTagListStore:
@@ -101,6 +101,7 @@ class MemorySettingsStore:
             "strata_model": "qwen3.8-flash-next-coder-iq1_m",
             "strata_endpoint": "http://127.0.0.1:8080",
             "gemini_model": "gemini-2.5-flash",
+            "openrouter_model": DEFAULT_OPENROUTER_MODEL,
         }
 
     def get(self) -> dict[str, str]:

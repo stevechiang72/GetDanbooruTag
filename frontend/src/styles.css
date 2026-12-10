@@ -91,3 +91,5 @@ button.link{background:none;border:0;padding:0;color:#ab9bff;text-decoration:und
 .database-stats{display:grid;grid-template-columns:max-content 1fr;gap:.25rem .8rem;margin:.6rem 0 1rem;font-size:.88rem}
 .database-stats dt{color:#8e9bb1}
 .database-stats dd{margin:0;color:#c9d2e2}
+.modal .credentials{display:grid;gap:1rem;align-self:center}
+.modal .credentials .credential input{width:100%;margin-bottom:.6rem}

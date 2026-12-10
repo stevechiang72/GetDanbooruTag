@@ -5,11 +5,11 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import HTTPException
 
-from .constants import AI_UNAVAILABLE_DETAIL, DANBOORU_UNAVAILABLE_DETAIL
+from .constants import AI_UNAVAILABLE_DETAIL, DANBOORU_UNAVAILABLE_DETAIL, ProviderName
 from .errors import DanbooruUnavailable
 from .protocols import SettingsStore
 
@@ -35,8 +35,12 @@ def ask_ai(call: Callable[[], list[dict[str, Any]]], purpose: str) -> list[dict[
         raise HTTPException(status_code=502, detail=AI_UNAVAILABLE_DETAIL) from error
 
 
-def selected_provider(settings_store: SettingsStore) -> tuple[Literal["strata", "gemini"], str]:
+def selected_provider(settings_store: SettingsStore) -> tuple[ProviderName, str]:
     settings = settings_store.get()
-    provider: Literal["strata", "gemini"] = "gemini" if settings.get("inference_provider") == "gemini" else "strata"
-    model = settings.get("gemini_model", "") if provider == "gemini" else settings.get("strata_model", "")
-    return provider, model
+    selected = settings.get("inference_provider")
+    provider: ProviderName = "strata"
+    if selected == "gemini":
+        provider = "gemini"
+    elif selected == "openrouter":
+        provider = "openrouter"
+    return provider, settings.get(f"{provider}_model", "")
