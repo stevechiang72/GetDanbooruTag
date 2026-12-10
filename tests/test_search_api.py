@@ -81,6 +81,7 @@ def test_search_attaches_cached_chinese_without_marking_it_pending():
         "chinese_name": "瞳孔",
         "description": "眼睛中央的開口。",
         "localization_source": "cache",
+        "group": "eyes",
     }
     assert response.json()["localization_pending"] == ["dilated_pupils"]
     assert ai.localization_calls == []
@@ -101,6 +102,7 @@ def test_existing_chinese_from_ai_inference_is_not_requested_again():
             "category": "general",
             "post_count": 10,
             "localization_source": "ai_inference",
+            "group": "clothing",
         }
     ]
     assert response.json()["localization_pending"] == []
@@ -135,6 +137,7 @@ def test_ai_inferred_candidates_are_limited_to_existing_danbooru_tags():
             "category": "general",
             "post_count": 7,
             "localization_source": "ai_inference",
+            "group": "clothing",
         }
     ]
 

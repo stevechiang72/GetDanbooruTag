@@ -17,10 +17,10 @@ def test_analysis_reports_post_counts_and_flags_unknown_and_rare_tags():
     body = client.get("/api/tag-list/analysis").json()
 
     assert body["tags"] == [
-        {"name": "1girl", "section": "positive", "category": "general", "post_count": 8_000_000, "status": "ok"},
-        {"name": "obscure_tag", "section": "positive", "category": "general", "post_count": 42, "status": "rare"},
-        {"name": "made_up_tag", "section": "positive", "category": None, "post_count": None, "status": "unknown"},
-        {"name": "blue_hair", "section": "negative", "category": "general", "post_count": 1_200_000, "status": "ok"},
+        {"name": "1girl", "section": "positive", "category": "general", "group": "subject", "post_count": 8_000_000, "status": "ok"},
+        {"name": "obscure_tag", "section": "positive", "category": "general", "group": "other", "post_count": 42, "status": "rare"},
+        {"name": "made_up_tag", "section": "positive", "category": None, "group": "other", "post_count": None, "status": "unknown"},
+        {"name": "blue_hair", "section": "negative", "category": "general", "group": "hair", "post_count": 1_200_000, "status": "ok"},
     ]
     assert body["conflicts"] == []
     assert body["rare_threshold"] == 100

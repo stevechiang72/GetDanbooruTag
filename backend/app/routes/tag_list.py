@@ -27,6 +27,7 @@ from ..models import (
 from ..png_prompt import extract_prompts, parse_prompt_tags, read_png_text_chunks
 from ..prompt_rules import find_conflicts
 from ..protocols import TagListStore
+from ..tag_groups import classify
 
 
 def register(app: FastAPI, *, tag_list_store: TagListStore, exporter: ListExporter) -> None:
@@ -139,7 +140,14 @@ def register(app: FastAPI, *, tag_list_store: TagListStore, exporter: ListExport
                 rare = isinstance(post_count, int) and post_count < RARE_TAG_POST_COUNT
                 status = "rare" if rare else "ok"
             rows.append(
-                {"name": tag, "section": section, "category": category, "post_count": post_count, "status": status}
+                {
+                    "name": tag,
+                    "section": section,
+                    "category": category,
+                    "group": classify(tag, category),
+                    "post_count": post_count,
+                    "status": status,
+                }
             )
         return AnalysisResponse(tags=rows, conflicts=find_conflicts(positive), rare_threshold=RARE_TAG_POST_COUNT)
 

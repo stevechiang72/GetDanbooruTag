@@ -26,6 +26,10 @@ class SearchResponse(BaseModel):
     localization_warning: str | None = None
 
 
+class TagGroupsResponse(BaseModel):
+    groups: list[dict[str, Any]]
+
+
 class LocalizationsRequest(BaseModel):
     tags: list[str] = Field(min_length=1, max_length=LOCALIZATION_REQUEST_LIMIT)
     refresh: bool = False

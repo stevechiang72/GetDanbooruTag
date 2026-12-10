@@ -19,6 +19,5 @@ DEFAULT_TAG_LIST_NAME = "預設"
 
 # Danbooru's numeric tag categories, as returned by /tags.json.
 DANBOORU_CATEGORIES = {0: "general", 1: "artist", 3: "copyright", 4: "character", 5: "meta"}
-# Order used by "group" exports; subject-count tags (1girl, solo, ...) always come first.
-CATEGORY_GROUP_RANK = {"character": 1, "copyright": 2, "artist": 3, "general": 4, "meta": 5}
+# Subject-count tags (1girl, solo, ...) come first in grouped exports; see tag_groups.py for the order.
 SUBJECT_COUNT_TAG = re.compile(r"^(?:\d+\+?(?:girl|boy|other)s?|solo|no_humans|multiple_(?:girls|boys|others))$")

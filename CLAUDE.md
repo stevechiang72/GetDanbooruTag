@@ -20,9 +20,9 @@ Windows-only project (Credential Manager, `start.cmd`). Run from the repo root.
 
 **Gotcha:** there is no module-level `app`; run the server with `uvicorn --factory backend.app.main:create_default_app`, which is what `start.cmd` does. `AiProvider` fakes in `tests/` must implement every protocol method (`infer_candidates`, `infer_similar_tags`, `infer_scene_tags`, `localize_tags`, `check_connection`); a `Protocol` is not enforced at runtime, so a missing method only fails when a route calls it.
 
-**Danbooru failures are errors, not empty results (ADR 0009).** The gateway raises `DanbooruUnavailable`; routes answer 502 through `danbooru_required()` and never fall back to AI, except grouped export and `/api/prompts`, which degrade to uncategorized tags.
+**Danbooru failures are errors, not empty results (ADR 0009).** The gateway raises `DanbooruUnavailable`; routes answer 502 through `danbooru_required()` and never fall back to AI, except grouped export and `/api/prompts`, which fall back to classifying unconfirmed tags by name (Tag Groups, ADR 0010).
 
-**Pure helpers live in their own modules:** `prompt_text.py` (Prompt String rendering: escaping, weights), `prompt_rules.py` (conflict hints), `png_prompt.py` (PNG text chunks and prompt parsing, standard library only). Keep new logic of that kind there rather than growing `main.py`.
+**Pure helpers live in their own modules:** `prompt_text.py` (Prompt String rendering: escaping, weights), `prompt_rules.py` (conflict hints), `png_prompt.py` (PNG text chunks and prompt parsing, standard library only), `tag_groups.py` (Tag Groups: the ordered group list, the rule table that classifies general tags, and the curated tags behind `GET /api/tag-groups/{group}/tags`; ADR 0010). Keep new logic of that kind there rather than growing `main.py`.
 
 **Tag lists:** several named lists, one active; each has a positive and a negative section and per-tag weights (`TagListStore`). `/api/tag-list*` always means the active list; `/api/tag-lists*` manages lists and merged export; `/api/prompts` and `/api/prompt-presets` serve Prompt Presets to the UI and to the ComfyUI node in `comfyui_node/` (see ADR 0008). Category lookups for grouped export and tag analysis go through `lookup_tags` and are cached in `tag_categories`.
 

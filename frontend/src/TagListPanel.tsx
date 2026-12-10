@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createSerialQueue, readPref, request, writePref } from "./api";
+import { groupHue, groupLabel, groupTags } from "./groups";
+import type { TagGroup } from "./types";
 
 type Section = "positive" | "negative";
 
@@ -13,6 +15,7 @@ type TagAnalysis = {
   name: string;
   section: Section;
   category: string | null;
+  group: string;
   post_count: number | null;
   status: "ok" | "rare" | "unknown";
 };
@@ -58,6 +61,7 @@ type ImageImport = {
 };
 
 type Props = {
+  groups: TagGroup[];
   tags: string[];
   negativeTags: string[];
   weights: Record<string, number>;
@@ -74,7 +78,8 @@ const WEIGHT_MAX = 2;
 const defaultOptions: PromptOptions = {
   escapeParentheses: true,
   spaces: false,
-  group: false,
+  // 新使用者預設依分類排列；清單顯示與複製出的 Prompt 順序一致。
+  group: true,
   groupWeight: "",
   prefix: "",
   suffix: "",
@@ -100,7 +105,7 @@ function loadOptions(): PromptOptions {
     ...defaultOptions,
     escapeParentheses: flag("escapeParentheses", true),
     spaces: flag("promptSpaces", false),
-    group: flag("groupByCategory", false),
+    group: flag("groupByCategory", true),
     prefix: readPref("promptPrefix") ?? "",
     suffix: readPref("promptSuffix") ?? "",
   };
@@ -143,7 +148,7 @@ function compactCount(count: number): string {
   return String(count);
 }
 
-export function TagListPanel({ tags, negativeTags, weights, onWeights, reload, setMessage, attempt }: Props) {
+export function TagListPanel({ groups, tags, negativeTags, weights, onWeights, reload, setMessage, attempt }: Props) {
   const [tagLists, setTagLists] = useState<TagLists | null>(null);
   const [nameEditor, setNameEditor] = useState<NameEditor | null>(null);
   const [mergeIds, setMergeIds] = useState<number[]>([]);
@@ -273,7 +278,7 @@ export function TagListPanel({ tags, negativeTags, weights, onWeights, reload, s
       const data = await request<{ text: string; unresolved?: string[] }>(`${path}?${params}`);
       await navigator.clipboard.writeText(data.text);
       const unresolved = data.unresolved?.length
-        ? `（${data.unresolved.length} 個 Tag 無法確認分類，已視為一般 Tag）`
+        ? `（${data.unresolved.length} 個 Tag 無法向 Danbooru 確認分類，已依名稱判斷）`
         : "";
       const scope = includeIds ? `合併 ${includeIds.length} 組清單的` : "";
       const label = format === "danbooru" ? " Danbooru" : section === "negative" ? "負面 Prompt" : " Prompt";
@@ -426,11 +431,45 @@ export function TagListPanel({ tags, negativeTags, weights, onWeights, reload, s
       );
     });
 
-  const optionCheckbox = (key: "escapeParentheses" | "spaces" | "group", label: string) => (
+  /** 開啟「依分類排列」且已有分析結果時分組顯示，順序與分類排序複製的 Prompt 相同；否則照清單原順序。 */
+  const sectionRows = (items: string[], section: Section) => {
+    if (!options.group || !analysis) return rows(items, section);
+    return groupTags(items, tag => analysisByName.get(tag)?.group, groups).map(({ key, tags: grouped }) => (
+      <div className="tag-group" key={key ?? "pending"}>
+        <h4 style={key ? ({ "--hue": groupHue(key, groups) } as React.CSSProperties) : undefined}>
+          {key ? groupLabel(key, groups) : "分類中…"} <span>{grouped.length}</span>
+        </h4>
+        {rows(grouped, section)}
+      </div>
+    ));
+  };
+
+  const optionCheckbox = (key: "escapeParentheses" | "spaces", label: string) => (
     <label>
       <input type="checkbox" checked={options[key]} onChange={event => changeOptions({ [key]: event.target.checked })} />
       {label}
     </label>
+  );
+
+  const nameForm = nameEditor && (
+    <form className="name-editor" onSubmit={submitNameEditor}>
+      <input
+        autoFocus
+        value={nameEditor.name}
+        maxLength={60}
+        aria-label={nameEditor.mode === "preset" ? "預設名稱" : "清單名稱"}
+        placeholder={
+          nameEditor.mode === "create" ? "新清單名稱，例如：角色 A" : nameEditor.mode === "preset" ? "預設名稱，例如：ComfyUI" : "清單名稱"
+        }
+        onChange={event => setNameEditor({ ...nameEditor, name: event.target.value })}
+      />
+      <button type="submit" disabled={!nameEditor.name.trim()}>
+        確定
+      </button>
+      <button type="button" onClick={() => setNameEditor(null)}>
+        取消
+      </button>
+    </form>
   );
 
   return (
@@ -440,20 +479,69 @@ export function TagListPanel({ tags, negativeTags, weights, onWeights, reload, s
       </h2>
       {tagLists && (
         <div className="list-switcher">
-          <select value={tagLists.active_id} onChange={event => switchList(Number(event.target.value))}>
+          <select
+            value={tagLists.active_id}
+            aria-label="作用中的 Tag 清單"
+            onChange={event => switchList(Number(event.target.value))}
+          >
             {tagLists.lists.map(item => (
               <option key={item.id} value={item.id}>
                 {item.name} ({item.id === tagLists.active_id ? tags.length : item.count})
               </option>
             ))}
           </select>
-          <div className="list-actions">
-            <button onClick={() => setNameEditor({ mode: "create", name: "" })}>新增</button>
-            <button onClick={() => setNameEditor({ mode: "rename", name: activeList?.name ?? "" })}>改名</button>
-            <button onClick={deleteActiveList} disabled={tagLists.lists.length < 2}>
-              刪除
-            </button>
-          </div>
+          <details className="list-manage">
+            <summary>管理清單</summary>
+            <div className="list-actions">
+              <button onClick={() => setNameEditor({ mode: "create", name: "" })}>新增</button>
+              <button onClick={() => setNameEditor({ mode: "rename", name: activeList?.name ?? "" })}>改名</button>
+              <button onClick={deleteActiveList} disabled={tagLists.lists.length < 2}>
+                刪除
+              </button>
+            </div>
+            {nameEditor?.mode !== "preset" && nameForm}
+            {tagLists.lists.length > 1 && (
+              <div className="merge-copy">
+                <p className="hint">合併複製多組清單：</p>
+                {tagLists.lists.map(item => (
+                  <label key={item.id}>
+                    <input
+                      type="checkbox"
+                      checked={mergeIds.includes(item.id)}
+                      onChange={event =>
+                        setMergeIds(ids => (event.target.checked ? [...ids, item.id] : ids.filter(id => id !== item.id)))
+                      }
+                    />
+                    {item.name} ({item.id === tagLists.active_id ? tags.length : item.count})
+                  </label>
+                ))}
+                <button
+                  disabled={!mergeIds.length}
+                  onClick={() =>
+                    copy(
+                      "prompt",
+                      "positive",
+                      tagLists.lists.map(item => item.id).filter(id => mergeIds.includes(id)),
+                    )
+                  }
+                >
+                  複製合併 Prompt
+                </button>
+                <button
+                  disabled={!mergeIds.length}
+                  onClick={() =>
+                    copy(
+                      "prompt",
+                      "negative",
+                      tagLists.lists.map(item => item.id).filter(id => mergeIds.includes(id)),
+                    )
+                  }
+                >
+                  複製合併負面 Prompt
+                </button>
+              </div>
+            )}
+          </details>
         </div>
       )}
       <div className="copy-primary">
@@ -464,6 +552,10 @@ export function TagListPanel({ tags, negativeTags, weights, onWeights, reload, s
           複製負面 Prompt
         </button>
       </div>
+      <label className="group-toggle">
+        <input type="checkbox" checked={options.group} onChange={event => changeOptions({ group: event.target.checked })} />
+        依分類排列（人數→角色→作品→畫師→頭髮…→畫風；複製時也照這個順序）
+      </label>
       {analysis && analysis.conflicts.length > 0 && (
         <ul className="conflicts" aria-label="可能衝突的 Tag">
           {analysis.conflicts.map(conflict => (
@@ -475,149 +567,109 @@ export function TagListPanel({ tags, negativeTags, weights, onWeights, reload, s
         </ul>
       )}
       <div className="tag-items">
-        {tags.length ? rows(tags, "positive") : <p className="hint">還沒有 Tag。搜尋後在候補上按「＋ 加入」。</p>}
+        {tags.length ? (
+          sectionRows(tags, "positive")
+        ) : (
+          <p className="hint">還沒有 Tag。搜尋或從「分類瀏覽」挑選後，在候補上按「＋ 加入」。</p>
+        )}
       </div>
       <h3 className="negative-title">
         負面 Tag <span>{negativeTags.length}</span>
       </h3>
       <div className="tag-items negative">
-        {negativeTags.length ? rows(negativeTags, "negative") : <p className="hint">不想出現的內容：在候補上按「－ 負面」。</p>}
+        {negativeTags.length ? (
+          sectionRows(negativeTags, "negative")
+        ) : (
+          <p className="hint">不想出現的內容：在候補上按「－ 負面」。</p>
+        )}
       </div>
       <details className="output-options">
         <summary>輸出選項與 Prompt 預設</summary>
-      <div className="prompt-options">
-        <div className="preset-row">
-          <select value={presetName} onChange={event => choosePreset(event.target.value)}>
-            <option value="">Prompt 預設…</option>
-            {presets.map(preset => (
-              <option key={preset.name} value={preset.name}>
-                {preset.name}
-              </option>
-            ))}
-          </select>
-          <button onClick={() => setNameEditor({ mode: "preset", name: presetName })}>另存</button>
-          <button onClick={deletePreset} disabled={!presetName}>
-            刪除
+        <div className="prompt-options">
+          <div className="preset-row">
+            <select value={presetName} aria-label="Prompt 預設" onChange={event => choosePreset(event.target.value)}>
+              <option value="">Prompt 預設…</option>
+              {presets.map(preset => (
+                <option key={preset.name} value={preset.name}>
+                  {preset.name}
+                </option>
+              ))}
+            </select>
+            <button onClick={() => setNameEditor({ mode: "preset", name: presetName })}>另存</button>
+            <button onClick={deletePreset} disabled={!presetName}>
+              刪除
+            </button>
+          </div>
+          {nameEditor?.mode === "preset" && nameForm}
+          {optionCheckbox("escapeParentheses", "跳脫括號 \\( \\)（ComfyUI / A1111）")}
+          {optionCheckbox("spaces", "底線轉空格")}
+          <input
+            value={options.groupWeight}
+            inputMode="decimal"
+            aria-label="整組權重"
+            placeholder="整組權重（0.1–2，留空不套用）"
+            onChange={event => changeOptions({ groupWeight: event.target.value })}
+          />
+          <input
+            value={options.prefix}
+            aria-label="前綴"
+            placeholder="前綴，例如 masterpiece, best quality"
+            onChange={event => changeOptions({ prefix: event.target.value })}
+          />
+          <input
+            value={options.suffix}
+            aria-label="後綴"
+            placeholder="後綴"
+            onChange={event => changeOptions({ suffix: event.target.value })}
+          />
+          <input
+            value={options.negativePrefix}
+            aria-label="負面前綴"
+            placeholder="負面前綴，例如 lowres, bad anatomy"
+            onChange={event => changeOptions({ negativePrefix: event.target.value })}
+          />
+          <input
+            value={options.negativeSuffix}
+            aria-label="負面後綴"
+            placeholder="負面後綴"
+            onChange={event => changeOptions({ negativeSuffix: event.target.value })}
+          />
+          <p className="hint">前後綴與選項會存在這個瀏覽器；按「另存」可存成預設，ComfyUI 節點也能使用。</p>
+        </div>
+      </details>
+      <details className="io-options">
+        <summary>匯入／匯出</summary>
+        <div className="copies">
+          <button onClick={() => copy("danbooru")} disabled={!tags.length} title="以空白分隔，可貼到 Danbooru 搜尋欄">
+            複製 Danbooru
+          </button>
+          <button onClick={exportTextFile}>匯出 .txt</button>
+          <button onClick={() => importInput.current?.click()}>匯入 .txt</button>
+          <button onClick={() => imageInput.current?.click()} title="讀取 ComfyUI 或 A1111 圖片內嵌的提示詞（僅 PNG）">
+            匯入 PNG 圖片
           </button>
         </div>
-        {optionCheckbox("escapeParentheses", "跳脫括號 \\( \\)（ComfyUI / A1111）")}
-        {optionCheckbox("spaces", "底線轉空格")}
-        {optionCheckbox("group", "依分類排序（人數→角色→作品→畫師→一般→meta）")}
-        <input
-          value={options.groupWeight}
-          inputMode="decimal"
-          placeholder="整組權重（0.1–2，留空不套用）"
-          onChange={event => changeOptions({ groupWeight: event.target.value })}
-        />
-        <input
-          value={options.prefix}
-          placeholder="前綴，例如 masterpiece, best quality"
-          onChange={event => changeOptions({ prefix: event.target.value })}
-        />
-        <input value={options.suffix} placeholder="後綴" onChange={event => changeOptions({ suffix: event.target.value })} />
-        <input
-          value={options.negativePrefix}
-          placeholder="負面前綴，例如 lowres, bad anatomy"
-          onChange={event => changeOptions({ negativePrefix: event.target.value })}
-        />
-        <input
-          value={options.negativeSuffix}
-          placeholder="負面後綴"
-          onChange={event => changeOptions({ negativeSuffix: event.target.value })}
-        />
-        <p className="hint">前後綴與選項會存在這個瀏覽器；按「另存」可存成預設，ComfyUI 節點也能使用。</p>
-      </div>
       </details>
-      {nameEditor && (
-        <form className="name-editor" onSubmit={submitNameEditor}>
-          <input
-            autoFocus
-            value={nameEditor.name}
-            maxLength={60}
-            placeholder={
-              nameEditor.mode === "create" ? "新清單名稱，例如：角色 A" : nameEditor.mode === "preset" ? "預設名稱，例如：ComfyUI" : "清單名稱"
-            }
-            onChange={event => setNameEditor({ ...nameEditor, name: event.target.value })}
-          />
-          <button type="submit" disabled={!nameEditor.name.trim()}>
-            確定
-          </button>
-          <button type="button" onClick={() => setNameEditor(null)}>
-            取消
-          </button>
-        </form>
-      )}
-      {tagLists && tagLists.lists.length > 1 && (
-        <details className="merge-copy">
-          <summary>合併複製多組清單</summary>
-          {tagLists.lists.map(item => (
-            <label key={item.id}>
-              <input
-                type="checkbox"
-                checked={mergeIds.includes(item.id)}
-                onChange={event =>
-                  setMergeIds(ids => (event.target.checked ? [...ids, item.id] : ids.filter(id => id !== item.id)))
-                }
-              />
-              {item.name} ({item.id === tagLists.active_id ? tags.length : item.count})
-            </label>
-          ))}
-          <button
-            disabled={!mergeIds.length}
-            onClick={() =>
-              copy(
-                "prompt",
-                "positive",
-                tagLists.lists.map(item => item.id).filter(id => mergeIds.includes(id)),
-              )
-            }
-          >
-            複製合併 Prompt
-          </button>
-          <button
-            disabled={!mergeIds.length}
-            onClick={() =>
-              copy(
-                "prompt",
-                "negative",
-                tagLists.lists.map(item => item.id).filter(id => mergeIds.includes(id)),
-              )
-            }
-          >
-            複製合併負面 Prompt
-          </button>
-        </details>
-      )}
-      <div className="copies">
-        <button onClick={() => copy("danbooru")} disabled={!tags.length} title="以空白分隔，可貼到 Danbooru 搜尋欄">
-          複製 Danbooru
-        </button>
-        <button onClick={exportTextFile}>匯出 .txt</button>
-        <button onClick={() => importInput.current?.click()}>匯入 .txt</button>
-        <button onClick={() => imageInput.current?.click()} title="讀取 ComfyUI 或 A1111 圖片內嵌的提示詞（僅 PNG）">
-          匯入 PNG 圖片
-        </button>
-        <input
-          ref={importInput}
-          type="file"
-          accept=".txt,text/plain"
-          hidden
-          onChange={event => {
-            void importTextFile(event.target.files?.[0]);
-            event.target.value = "";
-          }}
-        />
-        <input
-          ref={imageInput}
-          type="file"
-          accept="image/png"
-          hidden
-          onChange={event => {
-            void importImage(event.target.files?.[0]);
-            event.target.value = "";
-          }}
-        />
-      </div>
+      <input
+        ref={importInput}
+        type="file"
+        accept=".txt,text/plain"
+        hidden
+        onChange={event => {
+          void importTextFile(event.target.files?.[0]);
+          event.target.value = "";
+        }}
+      />
+      <input
+        ref={imageInput}
+        type="file"
+        accept="image/png"
+        hidden
+        onChange={event => {
+          void importImage(event.target.files?.[0]);
+          event.target.value = "";
+        }}
+      />
     </aside>
   );
 }

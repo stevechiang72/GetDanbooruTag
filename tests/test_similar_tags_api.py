@@ -56,6 +56,7 @@ def test_similar_tags_are_generated_only_by_explicit_request():
             "category": "general",
             "post_count": 10,
             "localization_source": "ai_inference",
+            "group": "hair",
         }
     ]
     assert ai.calls == ["blue_hair"]

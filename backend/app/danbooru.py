@@ -101,6 +101,7 @@ class DanbooruGateway:
             related.append(
                 {
                     "name": name,
+                    "category": tag.get("category"),
                     "post_count": tag.get("post_count", 0),
                     "source": "danbooru_related",
                 }

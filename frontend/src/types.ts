@@ -4,7 +4,17 @@ export type Candidate = {
   description?: string;
   source: string;
   post_count?: number;
-  localization_source?: "cache" | "ai_inference";
+  category?: number | string | null;
+  /** Tag 分類（由伺服器依規則判斷），例如 hair、clothing、character。 */
+  group?: string;
+  localization_source?: "cache" | "ai_inference" | "catalog";
+};
+
+export type TagGroup = {
+  key: string;
+  label: string;
+  /** 有內建常用 Tag，可在「分類瀏覽」中選擇。 */
+  browsable: boolean;
 };
 
 export type Settings = {

@@ -6,7 +6,7 @@ import logging
 import re
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 
 from ..constants import LOCALIZATION_BATCH_SIZE, LOCALIZATION_REQUEST_LIMIT, LOCALIZATION_WARNING
 from ..http_helpers import ask_ai, danbooru_required, selected_provider
@@ -19,8 +19,10 @@ from ..models import (
     SearchRequest,
     SearchResponse,
     SimilarTagsRequest,
+    TagGroupsResponse,
 )
 from ..protocols import AiProvider, LocalizationStore, MappingStore, SettingsStore, TagGateway
+from ..tag_groups import BROWSABLE_GROUPS, CATALOG, GROUPS, classify
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +30,11 @@ logger = logging.getLogger(__name__)
 def _has_chinese_name(candidate: dict[str, Any]) -> bool:
     name = candidate.get("chinese_name")
     return isinstance(name, str) and bool(name.strip())
+
+
+def _with_groups(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Mark each candidate with its Tag Group; a candidate without a category is classified by name."""
+    return [{**candidate, "group": classify(str(candidate.get("name", "")), candidate.get("category"))} for candidate in candidates]
 
 
 def _accepted_localizations(
@@ -144,7 +151,7 @@ def register(
             with danbooru_required():
                 candidates = verify_inferred(inferred)
         enriched, pending = attach_cached_chinese(candidates)
-        return SearchResponse(candidates=enriched, localization_pending=pending)
+        return SearchResponse(candidates=_with_groups(enriched), localization_pending=pending)
 
     @app.post("/api/describe", response_model=SearchResponse)
     def describe_scene(request: DescribeRequest) -> SearchResponse:
@@ -153,7 +160,7 @@ def register(
         with danbooru_required():
             verified = verify_inferred(inferred)
         enriched, pending = attach_cached_chinese(verified)
-        return SearchResponse(candidates=enriched, localization_pending=pending)
+        return SearchResponse(candidates=_with_groups(enriched), localization_pending=pending)
 
     @app.post("/api/similar-tags", response_model=SearchResponse)
     def similar_tags(request: SimilarTagsRequest) -> SearchResponse:
@@ -161,14 +168,44 @@ def register(
         with danbooru_required():
             verified = verify_inferred(inferred)
         enriched, pending = attach_cached_chinese(verified)
-        return SearchResponse(candidates=enriched, localization_pending=pending)
+        return SearchResponse(candidates=_with_groups(enriched), localization_pending=pending)
 
     @app.post("/api/related-tags", response_model=SearchResponse)
     def related_tags(request: RelatedTagsRequest) -> SearchResponse:
         with danbooru_required():
             candidates = danbooru_gateway.related_tags(request.tag, request.order)
         enriched, pending = attach_cached_chinese(candidates)
-        return SearchResponse(candidates=enriched, localization_pending=pending)
+        return SearchResponse(candidates=_with_groups(enriched), localization_pending=pending)
+
+    @app.get("/api/tag-groups", response_model=TagGroupsResponse)
+    def tag_groups() -> TagGroupsResponse:
+        """Every Tag Group in display and export order; browsable ones have curated tags to offer."""
+        return TagGroupsResponse(
+            groups=[{"key": key, "label": label, "browsable": key in CATALOG} for key, label in GROUPS]
+        )
+
+    @app.get("/api/tag-groups/{group}/tags", response_model=SearchResponse)
+    def browse_tag_group(group: str) -> SearchResponse:
+        """The curated tags of one group, as Tag Candidates: only those Danbooru confirms survive."""
+        if group not in BROWSABLE_GROUPS:
+            raise HTTPException(status_code=404, detail="沒有這個分類。")
+        curated = CATALOG[group]
+        with danbooru_required():
+            existing = {tag["name"]: tag for tag in danbooru_gateway.verify_tags([name for name, _ in curated])}
+        candidates = [
+            {**existing[name], "source": "catalog"} for name, _ in curated if name in existing
+        ]
+        enriched, pending = attach_cached_chinese(candidates)
+        # The built-in short name fills in for tags that have no cached Chinese yet.
+        builtin = dict(curated)
+        for candidate in enriched:
+            if candidate["name"] in pending:
+                candidate["chinese_name"] = builtin[candidate["name"]]
+                candidate["localization_source"] = "catalog"
+        pending = [name for name in pending if name not in builtin]
+        return SearchResponse(
+            candidates=[{**candidate, "group": group} for candidate in enriched], localization_pending=pending
+        )
 
     @app.post("/api/localizations", response_model=LocalizationsResponse)
     def localize_tags(request: LocalizationsRequest) -> LocalizationsResponse:

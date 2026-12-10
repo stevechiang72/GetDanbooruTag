@@ -1,4 +1,6 @@
-import type { Candidate } from "./types";
+import { useState } from "react";
+import { filterByGroup, groupCounts, groupHue, groupLabel } from "./groups";
+import type { Candidate, TagGroup } from "./types";
 
 const sourceText: Record<string, string> = {
   danbooru_direct: "Danbooru",
@@ -6,10 +8,11 @@ const sourceText: Record<string, string> = {
   danbooru_related: "Danbooru 關聯",
   local_mapping: "本機對應",
   ai_inference: "AI 推測",
+  catalog: "常用 Tag",
 };
 
 function chineseTooltip(item: Candidate): string {
-  const note = "中文內容為 AI 推測";
+  const note = item.localization_source === "catalog" ? "內建的中文名稱" : "中文內容為 AI 推測";
   if (item.description?.trim()) {
     return `${item.description.trim()}\n（${note}）`;
   }
@@ -18,6 +21,7 @@ function chineseTooltip(item: Candidate): string {
 
 type Props = {
   items: Candidate[];
+  groups: TagGroup[];
   tags: string[];
   negativeTags: string[];
   onAdd: (tag: string, section?: "positive" | "negative") => void;
@@ -25,10 +29,34 @@ type Props = {
   onSimilar: (tag: string) => void;
 };
 
-export function CandidateList({ items, tags, negativeTags, onAdd, onRelated, onSimilar }: Props) {
+/** 換一批結果時由呼叫端以 key 重新掛載，篩選就會回到「全部」。 */
+export function CandidateList({ items, groups, tags, negativeTags, onAdd, onRelated, onSimilar }: Props) {
+  const [filter, setFilter] = useState<string | null>(null);
+  const counts = groupCounts(items, groups);
+  const visible = filterByGroup(items, filter);
+  const active = visible === items ? null : filter;
+
   return (
     <>
-      {items.map(item => (
+      {counts.length > 1 && (
+        <div className="group-filter" role="group" aria-label="依分類篩選">
+          <button type="button" aria-pressed={active === null} onClick={() => setFilter(null)}>
+            全部 <small>{items.length}</small>
+          </button>
+          {counts.map(([key, count]) => (
+            <button
+              type="button"
+              key={key}
+              aria-pressed={active === key}
+              style={{ "--hue": groupHue(key, groups) } as React.CSSProperties}
+              onClick={() => setFilter(active === key ? null : key)}
+            >
+              {groupLabel(key, groups)} <small>{count}</small>
+            </button>
+          ))}
+        </div>
+      )}
+      {visible.map(item => (
         <article className="candidate" key={`${item.source}-${item.name}`}>
           <div>
             <strong>{item.name}</strong>
@@ -38,6 +66,11 @@ export function CandidateList({ items, tags, negativeTags, onAdd, onRelated, onS
               </span>
             )}
             <small>
+              {item.group && (
+                <span className="group-chip" style={{ "--hue": groupHue(item.group, groups) } as React.CSSProperties}>
+                  {groupLabel(item.group, groups)}
+                </span>
+              )}
               {sourceText[item.source] ?? item.source}
               {item.post_count ? ` · ${item.post_count.toLocaleString()} posts` : ""}
             </small>

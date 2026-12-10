@@ -32,9 +32,11 @@ button.primary{background:#7c5cff}
 button.ghost{background:transparent;color:#b9c3d6;border:1px solid #394154}
 button.ghost:hover{background:#252b38}
 .modes{display:flex;gap:.4rem;margin-top:1.5rem}
-.modes button{background:#171c26;color:#aeb8ca;border:1px solid #2d3545;border-radius:8px 8px 0 0}
-.modes button.active{background:#252b38;color:#fff;border-color:#7c5cff}
-.modes+.search{margin-top:.5rem}
+.modes button{position:relative;background:#171c26;color:#aeb8ca;border:1px solid #2d3545;border-radius:8px 8px 0 0}
+/* 選中的分頁以底線標示，不只靠顏色；底線不占空間，切換時分頁尺寸不變。 */
+.modes button[aria-selected="true"]{background:#252b38;color:#fff;border-color:#7c5cff}
+.modes button[aria-selected="true"]::after{content:"";position:absolute;inset:auto 0 0;border-block-end:3px solid #7c5cff}
+.modes+.search,.modes+.browse{margin-top:.5rem}
 .examples{margin:.6rem 0 0;color:#9ba7bb;font-size:.9rem}
 .chip{margin-left:.4rem;padding:.2rem .7rem;border-radius:999px;background:#252b38;color:#c9d2e2}
 .candidate-actions{flex-wrap:wrap;justify-content:flex-end;align-items:center}
@@ -57,3 +59,29 @@ button.ghost:hover{background:#252b38}
 .modal-status{grid-column:1/-1;margin:0;padding:.7rem 1rem;border-radius:9px;background:#1d3a2a;border:1px solid #2f6a49;color:#cfeedd}
 .modal-status.error{background:#3d1f26;border-color:#7a3340;color:#ffd5db}
 .modal{overflow:auto;align-content:safe center}
+
+/* Tag 分類：色相由 --hue 指定，標籤一律附文字，不只靠顏色區分。 */
+.group-chip{display:inline-block;margin-right:.45rem;padding:0 .4rem;border-radius:4px;font-size:.72rem;line-height:1.5;background:hsl(var(--hue,220) 35% 24%);color:hsl(var(--hue,220) 85% 84%)}
+.group-filter,.browse-groups{display:flex;flex-wrap:wrap;gap:.35rem;margin:.2rem 0 .6rem}
+.group-filter button,.browse-groups button{min-block-size:1.75rem;padding:.2rem .7rem;border-radius:999px;background:#202736;color:#c9d2e2;border:1px solid #394154;font-size:.85rem}
+.group-filter button[style]{border-color:hsl(var(--hue) 35% 38%)}
+.group-filter button small{color:#8e9bb1;margin-left:.15rem}
+.group-filter button[aria-pressed="true"],.browse-groups button[aria-pressed="true"]{background:#3b2f7a;color:#fff;border:1px solid #b9a8ff;outline:2px solid #b9a8ff;outline-offset:1px}
+.group-filter button[aria-pressed="true"] small{color:#e0d8ff}
+.browse{margin-top:2rem}
+.browse-groups{margin:0;padding:.6rem;background:#171c26;border:1px solid #2d3545;border-radius:9px}
+.browse-groups button{font-size:.95rem;padding:.35rem .9rem}
+@media(hover:hover){.group-filter button:hover,.browse-groups button:hover{background:#2a3245}.group-filter button[aria-pressed="true"]:hover,.browse-groups button[aria-pressed="true"]:hover{background:#4a3c95}}
+button:focus-visible,summary:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #b9a8ff;outline-offset:2px}
+.group-toggle{display:flex;gap:.4rem;align-items:flex-start;font-size:.82rem;color:#c9d2e2;margin:.2rem 0 .4rem}
+.group-toggle input{margin:.15rem 0 0}
+.tag-group h4{display:flex;align-items:center;gap:.4rem;margin:.7rem 0 .2rem;font-size:.78rem;font-weight:600;color:hsl(var(--hue,220) 80% 80%)}
+.tag-group h4::before{content:"";inline-size:.55rem;block-size:.55rem;border-radius:2px;background:hsl(var(--hue,220) 60% 55%)}
+.tag-group h4 span{color:#8e9bb1;font-weight:400}
+.tag-group:first-child h4{margin-top:0}
+.list-manage,.io-options{margin:.2rem 0;font-size:.85rem}
+.list-manage summary,.io-options summary{cursor:pointer;color:#c9d2e2;font-size:.9rem}
+.list-manage .list-actions{margin:.4rem 0}
+.io-options{border-top:1px solid #293142;padding-top:.5rem}
+@media(forced-colors:active){.group-filter button[aria-pressed="true"],.browse-groups button[aria-pressed="true"]{outline-color:Highlight}.modes button[aria-selected="true"]::after{border-color:Highlight}}
+.tag-items .tag-group{display:block;background:none;padding:0;margin:0;border-radius:0}

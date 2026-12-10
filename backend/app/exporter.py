@@ -7,28 +7,14 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from .constants import (
-    CATEGORY_GROUP_RANK,
-    CATEGORY_LOOKUP_BATCH_SIZE,
-    CATEGORY_LOOKUP_OUTAGE_PAUSE,
-    DANBOORU_CATEGORIES,
-    SUBJECT_COUNT_TAG,
-)
+from .constants import CATEGORY_LOOKUP_BATCH_SIZE, CATEGORY_LOOKUP_OUTAGE_PAUSE
 from .errors import DanbooruUnavailable
 from .models import ExportParams, ExportResponse
 from .prompt_text import render_prompt
 from .protocols import CategoryStore, TagGateway, TagListStore
+from .tag_groups import GROUP_ORDER, classify, normalize_category
 
 logger = logging.getLogger(__name__)
-
-
-def _normalize_category(value: Any) -> str | None:
-    if isinstance(value, int) and not isinstance(value, bool):
-        return DANBOORU_CATEGORIES.get(value)
-    if isinstance(value, str) and value.lower() in CATEGORY_GROUP_RANK:
-        return value.lower()
-    return None
-
 
 
 class ListExporter:
@@ -63,7 +49,7 @@ class ListExporter:
                 name = item.get("name")
                 if not isinstance(name, str):
                     continue
-                category = _normalize_category(item.get("category"))
+                category = normalize_category(item.get("category"))
                 found[name] = {"category": category, "post_count": item.get("post_count")}
                 if category:
                     fetched_categories[name] = category
@@ -111,12 +97,9 @@ class ListExporter:
             categories = self.resolve_categories(tags)
             unresolved = [tag for tag in tags if tag not in categories]
 
-            def rank(tag: str) -> int:
-                if SUBJECT_COUNT_TAG.match(tag):
-                    return 0
-                return CATEGORY_GROUP_RANK[categories.get(tag, "general")]
-
-            tags = sorted(tags, key=rank)
+            # Stable sort: tags of the same Tag Group keep their list order. Tags Danbooru cannot
+            # confirm are classified by name, as general tags.
+            tags = sorted(tags, key=lambda tag: GROUP_ORDER[classify(tag, categories.get(tag))])
         text = render_prompt(
             tags,
             weights,
