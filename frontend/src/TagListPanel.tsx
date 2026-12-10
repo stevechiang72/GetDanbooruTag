@@ -461,6 +461,15 @@ export function TagListPanel({
   const picks = (items: string[], section: string[], scope: string) => (
     <div className="picks">
       {items.map(tag => {
+        // dragenter 和 dragover 都要表示「可以放這裡」：WebView2 的系統拖放可能只送 dragenter 就放下，
+        // 依標準 dragenter 沒被接受時目標也不算數。
+        const acceptDrop = (event: React.DragEvent) => {
+          const side = dropSide(tag, scope, section);
+          if (!side) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "move";
+          if (dropTarget?.tag !== tag || dropTarget.side !== side) setDropTarget({ tag, side });
+        };
         const info = analysisByName.get(tag);
         const weight = weights[tag];
         const label = labelOf(tag) ?? info?.chinese_name ?? undefined;
@@ -487,13 +496,8 @@ export function TagListPanel({
               setDragging({ tag, scope });
             }}
             onDragEnd={endDrag}
-            onDragOver={event => {
-              const side = dropSide(tag, scope, section);
-              if (!side) return;
-              event.preventDefault();
-              event.dataTransfer.dropEffect = "move";
-              if (dropTarget?.tag !== tag || dropTarget.side !== side) setDropTarget({ tag, side });
-            }}
+            onDragEnter={acceptDrop}
+            onDragOver={acceptDrop}
             onDragLeave={event => {
               if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
                 setDropTarget(current => (current?.tag === tag ? null : current));
