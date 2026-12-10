@@ -22,6 +22,8 @@ function chineseTooltip(item: Candidate): string {
 type Props = {
   items: Candidate[];
   groups: TagGroup[];
+  /** 離線（本機 Tag 資料庫）時沒有 Danbooru 的相關 Tag 統計。 */
+  canRelate: boolean;
   tags: string[];
   negativeTags: string[];
   onAdd: (tag: string, section?: "positive" | "negative") => void;
@@ -30,7 +32,7 @@ type Props = {
 };
 
 /** 換一批結果時由呼叫端以 key 重新掛載，篩選就會回到「全部」。 */
-export function CandidateList({ items, groups, tags, negativeTags, onAdd, onRelated, onSimilar }: Props) {
+export function CandidateList({ items, groups, canRelate, tags, negativeTags, onAdd, onRelated, onSimilar }: Props) {
   const [filter, setFilter] = useState<string | null>(null);
   const counts = groupCounts(items, groups);
   const visible = filterByGroup(items, filter);
@@ -90,9 +92,11 @@ export function CandidateList({ items, groups, tags, negativeTags, onAdd, onRela
                 － 負面
               </button>
             )}
-            <button className="ghost" title="列出 Danbooru 上常與它一起出現的 Tag" onClick={() => onRelated(item.name)}>
-              相關
-            </button>
+            {canRelate && (
+              <button className="ghost" title="列出 Danbooru 上常與它一起出現的 Tag" onClick={() => onRelated(item.name)}>
+                相關
+              </button>
+            )}
             <button className="ghost" title="請 AI 推測語意相近的 Tag" onClick={() => onSimilar(item.name)}>
               相似
             </button>

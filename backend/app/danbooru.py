@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import httpx
@@ -182,3 +182,111 @@ class CachingGateway:
                 results.setdefault(name, tag)
         ordered = [*unique, *(name for name in results if name not in unique)]
         return [dict(tag) for tag in (results[name] for name in ordered) if tag is not None]
+
+
+class DanbooruDownloader:
+    """Pages through Danbooru's full listings for the local Tag Database (ADR 0011).
+
+    Uses cursor paging (page=b<id>, newest first) so it is not limited to Danbooru's page cap, waits
+    between requests to stay polite, and backs off on rate limiting. Each page is yielded as soon as it
+    arrives so the caller can store it and report progress.
+    """
+
+    base_url = DanbooruGateway.base_url
+    page_size = 1000
+
+    def __init__(
+        self,
+        client: httpx.Client | None = None,
+        *,
+        pause: float = 0.5,
+        sleep: Callable[[float], None] = time.sleep,
+        max_attempts: int = 5,
+    ) -> None:
+        self._client = client or httpx.Client(
+            headers={"User-Agent": "DanbooruTagExplorer/0.1 (local personal tool)"},
+            timeout=60,
+        )
+        self._pause = pause
+        self._sleep = sleep
+        self._max_attempts = max_attempts
+
+    def _get(self, path: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        for attempt in range(self._max_attempts):
+            try:
+                response = self._client.get(f"{self.base_url}{path}", params=params)
+            except httpx.TransportError as error:
+                if attempt + 1 == self._max_attempts:
+                    raise DanbooruUnavailable(type(error).__name__) from None
+                self._sleep(2 ** attempt)
+                continue
+            if response.status_code in DanbooruGateway.retryable_statuses and attempt + 1 < self._max_attempts:
+                self._sleep(5 * 2 ** attempt)
+                continue
+            try:
+                response.raise_for_status()
+                payload = response.json()
+            except (httpx.HTTPError, ValueError) as error:
+                raise DanbooruUnavailable(type(error).__name__) from None
+            return [item for item in payload if isinstance(item, dict)] if isinstance(payload, list) else []
+        raise DanbooruUnavailable("HTTPStatusError")
+
+    def _pages(self, path: str, params: dict[str, str]) -> Iterator[list[dict[str, Any]]]:
+        cursor: int | None = None
+        while True:
+            page = self._get(path, {**params, "limit": str(self.page_size), "page": f"b{cursor}" if cursor else "b999999999"})
+            ids = [item["id"] for item in page if isinstance(item.get("id"), int)]
+            if not ids:
+                return
+            yield page
+            if len(page) < self.page_size:
+                return
+            cursor = min(ids)
+            self._sleep(self._pause)
+
+    def tag_pages(self, categories: str, min_posts: int) -> Iterator[list[dict[str, Any]]]:
+        """Active tags of the given categories (e.g. "0,5") with at least min_posts posts."""
+        params = {
+            "search[category]": categories,
+            "search[post_count]": f">={min_posts}",
+            "search[is_deprecated]": "false",
+            "only": "id,name,category,post_count",
+        }
+        for page in self._pages("/tags.json", params):
+            yield [
+                {"name": item["name"], "category": item["category"], "post_count": item["post_count"]}
+                for item in page
+                if isinstance(item.get("name"), str)
+                and isinstance(item.get("category"), int)
+                and isinstance(item.get("post_count"), int)
+            ]
+
+    def alias_pages(self, categories: str) -> Iterator[list[tuple[str, str]]]:
+        """Active aliases whose target tag is in the given categories, as (antecedent, consequent)."""
+        params = {
+            "search[status]": "active",
+            "search[consequent_tag][category]": categories,
+            "only": "id,antecedent_name,consequent_name",
+        }
+        for page in self._pages("/tag_aliases.json", params):
+            yield [
+                (item["antecedent_name"], item["consequent_name"])
+                for item in page
+                if isinstance(item.get("antecedent_name"), str) and isinstance(item.get("consequent_name"), str)
+            ]
+
+    def other_name_pages(self, categories: str, min_posts: int) -> Iterator[list[tuple[str, list[str]]]]:
+        """Other names (often Chinese and Japanese) from the wiki pages of tags in the given categories."""
+        params = {
+            "search[is_deleted]": "false",
+            "search[other_names_present]": "true",
+            "search[tag][category]": categories,
+            "search[tag][post_count]": f">={min_posts}",
+            "only": "id,title,other_names",
+        }
+        for page in self._pages("/wiki_pages.json", params):
+            yield [
+                (item["title"], [name for name in item["other_names"] if isinstance(name, str)])
+                for item in page
+                if isinstance(item.get("title"), str) and isinstance(item.get("other_names"), list)
+            ]

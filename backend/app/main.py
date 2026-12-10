@@ -6,6 +6,8 @@ interfaces in protocols.py. Names the tests import from here are re-exported bel
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -36,7 +38,8 @@ from .protocols import (  # noqa: F401
     TagGateway,
     TagListStore,
 )
-from .routes import prompts, search, settings, tag_list, tag_lists
+from .routes import prompts, search, settings, tag_database, tag_list, tag_lists
+from .tag_database import AiGate, GatedAiProvider, LocalTagGateway, SwitchingGateway, TagDatabaseService
 
 
 def create_app(
@@ -51,6 +54,7 @@ def create_app(
     category_store: CategoryStore | None = None,
     preset_store: PresetStore | None = None,
     backup_store: BackupStore | None = None,
+    tag_database_service: TagDatabaseService | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Danbooru Tag Explorer")
     tag_list_store = tag_list_store or MemoryTagListStore()
@@ -73,6 +77,7 @@ def create_app(
     tag_list.register(app, tag_list_store=tag_list_store, exporter=exporter)
     tag_lists.register(app, tag_list_store=tag_list_store, exporter=exporter)
     prompts.register(app, tag_list_store=tag_list_store, preset_store=preset_store, exporter=exporter)
+    tag_database.register(app, service=tag_database_service)
     settings.register(
         app,
         ai_provider=ai_provider,
@@ -88,6 +93,7 @@ def create_default_app() -> FastAPI:
         CachingAiProvider,
         CachingGateway,
         ConfiguredAiProvider,
+        DanbooruDownloader,
         DanbooruGateway,
         SqliteStore,
         WindowsCredentialStore,
@@ -95,9 +101,17 @@ def create_default_app() -> FastAPI:
 
     store = SqliteStore()
     credentials = WindowsCredentialStore()
+    ai = CachingAiProvider(ConfiguredAiProvider(store, credentials), store)
+    gate = AiGate()
+    # Searches go to the local Tag Database once its first complete download has finished (ADR 0011).
+    service = TagDatabaseService(store, DanbooruDownloader(), ai, gate)
+    gateway = SwitchingGateway(
+        LocalTagGateway(store), CachingGateway(DanbooruGateway(), stats_store=store), service.is_ready
+    )
     app = create_app(
-        danbooru_gateway=CachingGateway(DanbooruGateway(), stats_store=store),
-        ai_provider=CachingAiProvider(ConfiguredAiProvider(store, credentials), store),
+        danbooru_gateway=gateway,
+        ai_provider=GatedAiProvider(ai, gate),
+        tag_database_service=service,
         tag_list_store=store,
         settings_store=store,
         credential_store=credentials,
@@ -107,6 +121,17 @@ def create_default_app() -> FastAPI:
         preset_store=store,
         backup_store=store,
     )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        # The background worker runs only in the real app, never in apps built by tests.
+        service.start()
+        try:
+            yield
+        finally:
+            service.stop()
+
+    app.router.lifespan_context = lifespan
     # Reject requests whose Host is not this machine, which blocks DNS-rebinding from web pages.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
     frontend_dir = Path(__file__).resolve().parents[2] / "frontend" / "dist"

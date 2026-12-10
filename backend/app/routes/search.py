@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
@@ -21,6 +20,8 @@ from ..models import (
     SimilarTagsRequest,
     TagGroupsResponse,
 )
+from ..errors import RelatedTagsOffline
+from ..localization import accepted_localizations
 from ..protocols import AiProvider, LocalizationStore, MappingStore, SettingsStore, TagGateway
 from ..tag_groups import BROWSABLE_GROUPS, CATALOG, GROUPS, classify
 
@@ -35,36 +36,6 @@ def _has_chinese_name(candidate: dict[str, Any]) -> bool:
 def _with_groups(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Mark each candidate with its Tag Group; a candidate without a category is classified by name."""
     return [{**candidate, "group": classify(str(candidate.get("name", "")), candidate.get("category"))} for candidate in candidates]
-
-
-def _accepted_localizations(
-    requested_tags: list[str],
-    localized: list[dict[str, Any]],
-) -> dict[str, dict[str, str]]:
-    """Keep only translations that exactly match a requested tag once."""
-    allowed = set(requested_tags)
-    accepted: dict[str, dict[str, str]] = {}
-    for item in localized:
-        if not isinstance(item, dict):
-            continue
-        name = item.get("name")
-        chinese_name = item.get("chinese_name")
-        if not isinstance(name, str) or name not in allowed:
-            continue
-        if name in accepted:
-            continue
-        if not isinstance(chinese_name, str) or not chinese_name.strip():
-            continue
-        description = item.get("description")
-        clean_description = description.strip() if isinstance(description, str) else ""
-        clean_description = re.sub(r"^(?:描述|說明)\s*[:：]\s*", "", clean_description)
-        accepted[name] = {
-            "name": name,
-            "chinese_name": chinese_name.strip(),
-            "description": clean_description,
-        }
-    return accepted
-
 
 
 def register(
@@ -115,7 +86,7 @@ def register(
         except Exception as error:
             logger.error("Selected AI provider failed for tag localization: %s", type(error).__name__)
             return None
-        return _accepted_localizations(tags, localized if isinstance(localized, list) else [])
+        return accepted_localizations(tags, localized if isinstance(localized, list) else [])
 
     def verify_inferred(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Keep only AI-inferred candidates that exist on Danbooru, with its canonical data."""
@@ -172,8 +143,13 @@ def register(
 
     @app.post("/api/related-tags", response_model=SearchResponse)
     def related_tags(request: RelatedTagsRequest) -> SearchResponse:
-        with danbooru_required():
-            candidates = danbooru_gateway.related_tags(request.tag, request.order)
+        try:
+            with danbooru_required():
+                candidates = danbooru_gateway.related_tags(request.tag, request.order)
+        except RelatedTagsOffline:
+            raise HTTPException(
+                status_code=409, detail="已改用本機 Tag 資料庫（離線），相關 Tag 需要 Danbooru 的即時統計，暫不提供。"
+            ) from None
         enriched, pending = attach_cached_chinese(candidates)
         return SearchResponse(candidates=_with_groups(enriched), localization_pending=pending)
 

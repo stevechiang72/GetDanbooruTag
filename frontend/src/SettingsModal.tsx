@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { request } from "./api";
-import type { Settings } from "./types";
+import type { Settings, TagDatabaseStatus } from "./types";
 
 type RestoreSummary = {
   applied: boolean;
@@ -15,6 +15,8 @@ type Props = {
   onSettings: (settings: Settings) => void;
   onRestored: () => Promise<void>;
   setMessage: (message: string) => void;
+  database: TagDatabaseStatus | null;
+  onDatabase: (status: TagDatabaseStatus) => void;
 };
 
 function describeRestore(summary: RestoreSummary): string {
@@ -35,7 +37,7 @@ function describeRestore(summary: RestoreSummary): string {
   return lines.join("\n");
 }
 
-export function SettingsModal({ settings, onClose, onSettings, onRestored, setMessage }: Props) {
+export function SettingsModal({ settings, onClose, onSettings, onRestored, setMessage, database, onDatabase }: Props) {
   const [testing, setTesting] = useState(false);
   // 設定視窗蓋住整個頁面，所以結果顯示在視窗內，而不是頁面上方的狀態列。
   const [status, setStatus] = useState<{ text: string; ok: boolean } | null>(null);
@@ -95,6 +97,14 @@ export function SettingsModal({ settings, onClose, onSettings, onRestored, setMe
       onSettings({ ...settings, gemini_credentials_configured: true });
       target.reset();
       setStatus({ text: "Gemini API Key 已保存到 Windows Credential Manager。", ok: true });
+    });
+  }
+
+  function databaseAction(path: string, body?: object) {
+    return attempt(async () => {
+      onDatabase(
+        await request<TagDatabaseStatus>(path, { method: "POST", body: body ? JSON.stringify(body) : undefined }),
+      );
     });
   }
 
@@ -182,6 +192,67 @@ export function SettingsModal({ settings, onClose, onSettings, onRestored, setMe
         <input name="gemini_key" type="password" placeholder="貼上新的 API Key" required />
         <button>儲存到 Windows Credential Manager</button>
       </form>
+      {database?.available && (
+        <div className="credential backup">
+          <h3>本機 Tag 資料庫</h3>
+          <p>
+            從 Danbooru 一次下載一般與 meta Tag（全部）、角色與作品 Tag（貼文 100 以上），連同別名與其他語言名稱；
+            完成後搜尋完全離線，相關 Tag 不提供。畫師與冷門角色不在資料庫中，會顯示為查無。
+            貼文 100 以上的一般 Tag 會用目前選擇的 AI 在背景翻成中文，你自己改過的中文不會被覆蓋。
+          </p>
+          <dl className="database-stats">
+            <dt>狀態</dt>
+            <dd>
+              {database.sync?.state === "running"
+                ? `下載中：${database.sync.stage ?? "準備中"}（已存 ${database.sync.saved.toLocaleString()} 筆）`
+                : database.ready
+                  ? "已就緒（離線搜尋）"
+                  : "尚未建立（搜尋暫時連線 Danbooru）"}
+            </dd>
+            {database.sync?.error && (
+              <>
+                <dt>上次更新</dt>
+                <dd>{database.sync.error}</dd>
+              </>
+            )}
+            <dt>最後更新</dt>
+            <dd>{database.last_synced_at ? new Date(database.last_synced_at).toLocaleString() : "從未"}（超過 7 天會自動更新）</dd>
+            <dt>Tag 數</dt>
+            <dd>
+              {(database.counts?.tags ?? 0).toLocaleString()} 個，別名 {(database.counts?.aliases ?? 0).toLocaleString()}、其他名稱{" "}
+              {(database.counts?.other_names ?? 0).toLocaleString()}
+            </dd>
+            {database.translation && (
+              <>
+                <dt>中文翻譯</dt>
+                <dd>
+                  {database.translation.done.toLocaleString()} / {database.translation.total.toLocaleString()}
+                  {database.translation.failed ? `（${database.translation.failed} 個翻不出來）` : ""}
+                  {database.translation.state === "running" && " · 翻譯中"}
+                  {database.translation.state === "paused" && " · 已暫停"}
+                  {database.translation.error && ` · ${database.translation.error}`}
+                </dd>
+              </>
+            )}
+          </dl>
+          <button
+            type="button"
+            disabled={database.sync?.state === "running"}
+            onClick={() => databaseAction("/api/tag-database/sync")}
+          >
+            {database.sync?.state === "running" ? "更新中…" : "立即更新"}
+          </button>
+          {database.translation?.state === "paused" || database.translation?.state === "failed" ? (
+            <button type="button" className="ghost" onClick={() => databaseAction("/api/tag-database/translation", { action: "resume" })}>
+              繼續翻譯
+            </button>
+          ) : (
+            <button type="button" className="ghost" onClick={() => databaseAction("/api/tag-database/translation", { action: "pause" })}>
+              暫停翻譯
+            </button>
+          )}
+        </div>
+      )}
       <div className="credential backup">
         <h3>個人資料備份</h3>
         <p>備份包含本機對應、所有 Tag 清單、Prompt 預設與設定，不含 API Key 與快取。還原只會新增，不會覆蓋現有資料。</p>

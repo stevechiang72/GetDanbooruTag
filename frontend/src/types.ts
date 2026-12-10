@@ -27,3 +27,18 @@ export type Settings = {
 };
 
 export type Attempt = (action: () => Promise<void>) => Promise<void>;
+
+export type TagDatabaseStatus = {
+  available: boolean;
+  ready: boolean;
+  last_synced_at?: string | null;
+  counts?: { tags: number; aliases: number; other_names: number; [key: string]: number };
+  sync?: { state: "idle" | "running" | "failed"; stage: string | null; saved: number; error: string | null };
+  translation?: {
+    state: "idle" | "running" | "paused" | "failed";
+    error: string | null;
+    done: number;
+    total: number;
+    failed: number;
+  };
+};

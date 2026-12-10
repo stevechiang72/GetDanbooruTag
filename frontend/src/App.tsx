@@ -4,7 +4,8 @@ import { CandidateList } from "./CandidateList";
 import { SettingsModal } from "./SettingsModal";
 import { TagListPanel } from "./TagListPanel";
 import { groupLabel } from "./groups";
-import type { Candidate, Settings, TagGroup } from "./types";
+import { databaseSummary, isDatabaseBusy } from "./tagDatabase";
+import type { Candidate, Settings, TagDatabaseStatus, TagGroup } from "./types";
 
 type SearchPayload = {
   candidates: Candidate[];
@@ -56,6 +57,9 @@ export function App() {
   const [browseGroup, setBrowseGroup] = useState("");
   // 每換一批候補就加一，候補清單以它重新掛載，分類篩選回到「全部」。
   const [resultsVersion, setResultsVersion] = useState(0);
+  const [database, setDatabase] = useState<TagDatabaseStatus | null>(null);
+  // 本機 Tag 資料庫就緒後搜尋完全離線；相關 Tag 需要 Danbooru 的即時統計，所以不提供。
+  const offline = Boolean(database?.ready);
   const [relatedBase, setRelatedBase] = useState("");
   const [similarBase, setSimilarBase] = useState("");
   const [busy, setBusy] = useState(false);
@@ -67,6 +71,21 @@ export function App() {
   const relatedAbort = useRef<AbortController | null>(null);
   const similarAbort = useRef<AbortController | null>(null);
   const [enqueueLocalization] = useState(createSerialQueue);
+
+  // 背景下載或翻譯時每 3 秒更新一次狀態，平時每 30 秒（伺服器會自己在資料過舊時開始更新）。
+  useEffect(() => {
+    let cancelled = false;
+    const load = () =>
+      request<TagDatabaseStatus>("/api/tag-database")
+        .then(status => !cancelled && setDatabase(status))
+        .catch(() => undefined);
+    void load();
+    const timer = window.setInterval(load, isDatabaseBusy(database) ? 3000 : 30000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [isDatabaseBusy(database)]);
 
   useEffect(() => {
     reloadActiveList().catch(() => setMessage("無法讀取 Tag 清單。"));
@@ -147,7 +166,7 @@ export function App() {
         return;
       }
       setMessage(`找到 ${data.candidates.length} 個候補。`);
-      void loadRelated(data.candidates[0].name, "cosine");
+      if (!offline) void loadRelated(data.candidates[0].name, "cosine");
       void fillMissingChinese(data.localization_pending, setCandidates, () => sequence === searchSequence.current);
     } catch (error) {
       if (sequence === searchSequence.current && !isAbort(error)) {
@@ -219,7 +238,9 @@ export function App() {
       if (sequence !== searchSequence.current) return;
       setCandidates(data.candidates);
       setResultsVersion(version => version + 1);
-      setMessage(`「${label}」常用 Tag ${data.candidates.length} 個。按「相關」可以找到更多同類 Tag。`);
+      setMessage(
+        `「${label}」常用 Tag ${data.candidates.length} 個。${offline ? "也可以用搜尋找更多同類 Tag。" : "按「相關」可以找到更多同類 Tag。"}`,
+      );
       void fillMissingChinese(data.localization_pending, setCandidates, () => sequence === searchSequence.current);
     } catch (error) {
       if (sequence === searchSequence.current && !isAbort(error)) {
@@ -307,6 +328,7 @@ export function App() {
     <CandidateList
       key={resetKey}
       items={items}
+      canRelate={!offline}
       groups={groups}
       tags={tags}
       negativeTags={negativeTags}
@@ -323,6 +345,13 @@ export function App() {
           <p className="eyebrow">LOCAL · TEXT ONLY</p>
           <h1>Danbooru Tag Explorer</h1>
           <p>中文搜尋、可驗證候補與 Tag 清單。</p>
+          {databaseSummary(database) && (
+            <p className="database-summary">
+              <button type="button" className="link" onClick={() => setShowSettings(true)}>
+                {databaseSummary(database)}
+              </button>
+            </p>
+          )}
         </div>
         <button className="settings" onClick={() => setShowSettings(true)}>
           設定
@@ -483,6 +512,8 @@ export function App() {
           onClose={() => setShowSettings(false)}
           onSettings={setSettings}
           onRestored={reloadActiveList}
+          database={database}
+          onDatabase={setDatabase}
           setMessage={setMessage}
         />
       )}

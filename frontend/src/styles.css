@@ -85,3 +85,9 @@ button:focus-visible,summary:focus-visible,select:focus-visible,input:focus-visi
 .io-options{border-top:1px solid #293142;padding-top:.5rem}
 @media(forced-colors:active){.group-filter button[aria-pressed="true"],.browse-groups button[aria-pressed="true"]{outline-color:Highlight}.modes button[aria-selected="true"]::after{border-color:Highlight}}
 .tag-items .tag-group{display:block;background:none;padding:0;margin:0;border-radius:0}
+.database-summary{margin:.3rem 0 0;font-size:.82rem}
+button.link{background:none;border:0;padding:0;color:#ab9bff;text-decoration:underline dotted;text-underline-offset:3px;font-size:inherit;text-align:start}
+@media(hover:hover){button.link:hover{background:none;color:#cfc4ff}}
+.database-stats{display:grid;grid-template-columns:max-content 1fr;gap:.25rem .8rem;margin:.6rem 0 1rem;font-size:.88rem}
+.database-stats dt{color:#8e9bb1}
+.database-stats dd{margin:0;color:#c9d2e2}

@@ -87,12 +87,12 @@ def test_schema_version_is_recorded_and_existing_unversioned_databases_are_adopt
     first = SqliteStore(database)
     first.add_tag("blue_hair")
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
         connection.execute("PRAGMA user_version = 0")
 
     reopened = SqliteStore(database)
 
     assert reopened.get_tags() == ["blue_hair"]
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
         assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"

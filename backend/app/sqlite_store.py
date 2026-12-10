@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from . import backup
+from .catalog_store import CatalogStoreMixin, migrate_tag_database
 from .constants import DEFAULT_TAG_LIST_NAME
 from .errors import DuplicateListName
 
@@ -22,7 +23,7 @@ def application_data_dir() -> Path:
     return path
 
 
-class SqliteStore:
+class SqliteStore(CatalogStoreMixin):
     MIGRATIONS: list[Callable[[sqlite3.Connection], None]]
 
     def __init__(self, database_path: Path | None = None) -> None:
@@ -119,6 +120,11 @@ class SqliteStore:
             "UPDATE settings SET value = 'strata' WHERE key = 'inference_provider' AND value = 'ollama'"
         )
         connection.execute("DELETE FROM settings WHERE key IN ('ollama_model', 'ollama_endpoint')")
+
+    @staticmethod
+    def _migration_3_tag_database(connection: sqlite3.Connection) -> None:
+        # The local Tag Database snapshot (ADR 0011); see catalog_store.py.
+        migrate_tag_database(connection)
 
     @staticmethod
     def _migration_2_tag_stats(connection: sqlite3.Connection) -> None:
@@ -471,4 +477,8 @@ class SqliteStore:
         return plan["summary"]
 
 
-SqliteStore.MIGRATIONS = [SqliteStore._migration_1_baseline, SqliteStore._migration_2_tag_stats]
+SqliteStore.MIGRATIONS = [
+    SqliteStore._migration_1_baseline,
+    SqliteStore._migration_2_tag_stats,
+    SqliteStore._migration_3_tag_database,
+]

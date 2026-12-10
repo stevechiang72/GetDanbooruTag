@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from .cache import TtlCache
+from .constants import LOCALIZATION_BATCH_SIZE, TRANSLATION_BATCH_SIZES
 from .credentials import WindowsCredentialStore
 from .sqlite_store import SqliteStore
 
@@ -55,7 +56,9 @@ class ConfiguredAiProvider:
         )
 
     def localize_tags(self, tags: list[str]) -> list[dict[str, Any]]:
-        clean = [tag.strip() for tag in tags if isinstance(tag, str) and tag.strip()][:5]
+        provider = self.settings.get().get("inference_provider", "strata")
+        limit = TRANSLATION_BATCH_SIZES.get(provider, LOCALIZATION_BATCH_SIZE)
+        clean = [tag.strip() for tag in tags if isinstance(tag, str) and tag.strip()][:limit]
         if not clean:
             return []
         indexed_tags = "\n".join(f"[{index}] {tag}" for index, tag in enumerate(clean))

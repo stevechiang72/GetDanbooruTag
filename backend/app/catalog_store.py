@@ -1,0 +1,276 @@
+"""The local Tag Database inside the SQLite file: a snapshot of Danbooru tags, aliases and other names (ADR 0011).
+
+SqliteStore mixes this in. Rows are written with the generation of the sync that saw them; once a sync
+finishes every stage, rows from older generations are pruned, so a failed sync never loses data.
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from collections.abc import Iterable, Iterator
+from contextlib import AbstractContextManager
+from typing import Any
+
+_CJK = re.compile(r"[぀-ヿ㐀-鿿豈-﫿]")
+_SOURCE_NAME = "danbooru_direct"
+_SOURCE_OTHER = "danbooru_other_name"
+
+
+def normalize_name(text: str) -> str:
+    """How queries and other names are compared: trimmed, lowercase, spaces as underscores."""
+    return re.sub(r"\s+", "_", text.strip().lower())
+
+
+def migrate_tag_database(connection: sqlite3.Connection) -> None:
+    connection.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS tag_catalog (
+            name TEXT PRIMARY KEY,
+            category INTEGER NOT NULL,
+            post_count INTEGER NOT NULL,
+            generation INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS tag_catalog_by_count ON tag_catalog(category, post_count);
+        CREATE TABLE IF NOT EXISTS tag_catalog_aliases (
+            antecedent TEXT PRIMARY KEY,
+            consequent TEXT NOT NULL,
+            generation INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS tag_catalog_other_names (
+            tag TEXT NOT NULL,
+            other_name TEXT NOT NULL,
+            generation INTEGER NOT NULL,
+            PRIMARY KEY (tag, other_name)
+        );
+        CREATE INDEX IF NOT EXISTS tag_catalog_other_names_by_name ON tag_catalog_other_names(other_name);
+        CREATE TABLE IF NOT EXISTS tag_catalog_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        -- Tags the background translation could not translate, so a resumed job does not retry them forever.
+        CREATE TABLE IF NOT EXISTS tag_translation_misses (tag TEXT PRIMARY KEY, attempts INTEGER NOT NULL);
+        """
+    )
+
+
+class CatalogStoreMixin:
+    """Methods SqliteStore gains for the Tag Database; needs the host's _connect()."""
+
+    def _connect(self) -> AbstractContextManager[sqlite3.Connection]:  # provided by SqliteStore
+        raise NotImplementedError
+
+    # --- state -------------------------------------------------------------------------------
+
+    def get_catalog_state(self) -> dict[str, str]:
+        with self._connect() as connection:
+            return {row["key"]: row["value"] for row in connection.execute("SELECT key, value FROM tag_catalog_state")}
+
+    def set_catalog_state(self, values: dict[str, str | None]) -> None:
+        with self._connect() as connection:
+            for key, value in values.items():
+                if value is None:
+                    connection.execute("DELETE FROM tag_catalog_state WHERE key = ?", (key,))
+                else:
+                    connection.execute(
+                        "INSERT INTO tag_catalog_state(key, value) VALUES (?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (key, value),
+                    )
+
+    # --- writing a sync ----------------------------------------------------------------------
+
+    def save_catalog_tags(self, tags: Iterable[dict[str, Any]], generation: int) -> int:
+        rows = [
+            (item["name"], int(item["category"]), int(item["post_count"]), generation)
+            for item in tags
+            if isinstance(item.get("name"), str) and isinstance(item.get("category"), int)
+            and isinstance(item.get("post_count"), int)
+        ]
+        with self._connect() as connection:
+            connection.executemany(
+                "INSERT INTO tag_catalog(name, category, post_count, generation) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(name) DO UPDATE SET category = excluded.category, post_count = excluded.post_count, "
+                "generation = excluded.generation",
+                rows,
+            )
+        return len(rows)
+
+    def save_catalog_aliases(self, aliases: Iterable[tuple[str, str]], generation: int) -> int:
+        """Keep only aliases that point at a tag in the catalog."""
+        with self._connect() as connection:
+            before = connection.total_changes
+            connection.executemany(
+                "INSERT INTO tag_catalog_aliases(antecedent, consequent, generation) "
+                "SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM tag_catalog WHERE name = ?) "
+                "ON CONFLICT(antecedent) DO UPDATE SET consequent = excluded.consequent, generation = excluded.generation",
+                [(antecedent, consequent, generation, consequent) for antecedent, consequent in aliases],
+            )
+            return connection.total_changes - before
+
+    def save_catalog_other_names(self, names: Iterable[tuple[str, list[str]]], generation: int) -> int:
+        """Other names (from Danbooru wiki pages) of tags in the catalog, stored normalized."""
+        rows = [
+            (tag, normalize_name(other), generation, tag)
+            for tag, others in names
+            for other in dict.fromkeys(others)
+            if isinstance(other, str) and normalize_name(other)
+        ]
+        with self._connect() as connection:
+            before = connection.total_changes
+            connection.executemany(
+                "INSERT INTO tag_catalog_other_names(tag, other_name, generation) "
+                "SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM tag_catalog WHERE name = ?) "
+                "ON CONFLICT(tag, other_name) DO UPDATE SET generation = excluded.generation",
+                rows,
+            )
+            return connection.total_changes - before
+
+    def prune_catalog(self, generation: int) -> None:
+        """Drop everything an earlier sync saw that this complete sync did not."""
+        with self._connect() as connection:
+            for table in ("tag_catalog", "tag_catalog_aliases", "tag_catalog_other_names"):
+                connection.execute(f"DELETE FROM {table} WHERE generation < ?", (generation,))
+            connection.execute(
+                "DELETE FROM tag_catalog_aliases WHERE consequent NOT IN (SELECT name FROM tag_catalog)"
+            )
+            connection.execute(
+                "DELETE FROM tag_catalog_other_names WHERE tag NOT IN (SELECT name FROM tag_catalog)"
+            )
+
+    # --- reading -----------------------------------------------------------------------------
+
+    def catalog_counts(self) -> dict[str, int]:
+        with self._connect() as connection:
+            rows = connection.execute("SELECT category, COUNT(*) AS n FROM tag_catalog GROUP BY category").fetchall()
+            aliases = connection.execute("SELECT COUNT(*) FROM tag_catalog_aliases").fetchone()[0]
+            others = connection.execute("SELECT COUNT(*) FROM tag_catalog_other_names").fetchone()[0]
+        counts = {str(row["category"]): row["n"] for row in rows}
+        return {"tags": sum(counts.values()), "aliases": aliases, "other_names": others, **{f"category_{k}": v for k, v in counts.items()}}
+
+    def lookup_catalog(self, names: list[str]) -> list[dict[str, Any]]:
+        unique = list(dict.fromkeys(name for name in names if name))
+        found: dict[str, dict[str, Any]] = {}
+        with self._connect() as connection:
+            for start in range(0, len(unique), 500):
+                chunk = unique[start : start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                for row in connection.execute(
+                    f"SELECT name, category, post_count FROM tag_catalog WHERE name IN ({placeholders})", chunk
+                ):
+                    found[row["name"]] = dict(row)
+        return [found[name] for name in unique if name in found]
+
+    def search_catalog(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+        """Local stand-in for Danbooru autocomplete, best matches first.
+
+        Exact name, alias, exact other name or Chinese name, then partial matches ranked by post count:
+        Chinese/Japanese text is matched anywhere in other names and Chinese names, Latin text by name
+        prefix, word prefix and alias prefix.
+        """
+        key = normalize_name(query)
+        raw = query.strip()
+        if not key:
+            return []
+        results: dict[str, dict[str, Any]] = {}
+
+        def take(rows: Iterator[sqlite3.Row] | list[sqlite3.Row], source: str) -> None:
+            for row in rows:
+                if len(results) >= limit:
+                    return
+                results.setdefault(
+                    row["name"],
+                    {"name": row["name"], "category": row["category"], "post_count": row["post_count"], "source": source},
+                )
+
+        select = "SELECT c.name, c.category, c.post_count FROM tag_catalog c"
+        with self._connect() as connection:
+            take(connection.execute(f"{select} WHERE c.name = ?", (key,)).fetchall(), _SOURCE_NAME)
+            take(
+                connection.execute(
+                    f"{select} JOIN tag_catalog_aliases a ON a.consequent = c.name WHERE a.antecedent = ?", (key,)
+                ).fetchall(),
+                _SOURCE_OTHER,
+            )
+            take(
+                connection.execute(
+                    f"{select} WHERE c.name IN (SELECT tag FROM tag_catalog_other_names WHERE other_name = ? "
+                    "UNION SELECT tag FROM tag_localizations WHERE chinese_name = ?) ORDER BY c.post_count DESC",
+                    (key, raw),
+                ).fetchall(),
+                _SOURCE_OTHER,
+            )
+            if _CJK.search(raw):
+                pattern = f"%{_escape_like(key)}%"
+                raw_pattern = f"%{_escape_like(raw)}%"
+                take(
+                    connection.execute(
+                        f"{select} WHERE c.name IN (SELECT tag FROM tag_catalog_other_names WHERE other_name LIKE ? ESCAPE '\\' "
+                        "UNION SELECT tag FROM tag_localizations WHERE chinese_name LIKE ? ESCAPE '\\') "
+                        "ORDER BY c.post_count DESC LIMIT ?",
+                        (pattern, raw_pattern, limit),
+                    ).fetchall(),
+                    _SOURCE_OTHER,
+                )
+            else:
+                upper = key + "￿"
+                take(
+                    connection.execute(
+                        f"{select} WHERE c.name >= ? AND c.name < ? ORDER BY c.post_count DESC LIMIT ?",
+                        (key, upper, limit),
+                    ).fetchall(),
+                    _SOURCE_NAME,
+                )
+                take(
+                    connection.execute(
+                        f"{select} JOIN tag_catalog_aliases a ON a.consequent = c.name "
+                        "WHERE a.antecedent >= ? AND a.antecedent < ? ORDER BY c.post_count DESC LIMIT ?",
+                        (key, upper, limit),
+                    ).fetchall(),
+                    _SOURCE_OTHER,
+                )
+                if len(key) >= 2:
+                    take(
+                        connection.execute(
+                            f"{select} WHERE c.name LIKE ? ESCAPE '\\' ORDER BY c.post_count DESC LIMIT ?",
+                            (f"%\\_{_escape_like(key)}%", limit),
+                        ).fetchall(),
+                        _SOURCE_NAME,
+                    )
+        return list(results.values())
+
+    # --- background translation ----------------------------------------------------------------
+
+    def untranslated_tags(self, *, category: int, min_posts: int, limit: int, max_attempts: int) -> list[str]:
+        """Catalog tags without any Chinese yet, most-used first; a stored Chinese name is never replaced."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT c.name FROM tag_catalog c "
+                "LEFT JOIN tag_localizations l ON l.tag = c.name "
+                "LEFT JOIN tag_translation_misses m ON m.tag = c.name "
+                "WHERE c.category = ? AND c.post_count >= ? AND l.tag IS NULL AND COALESCE(m.attempts, 0) < ? "
+                "ORDER BY c.post_count DESC LIMIT ?",
+                (category, min_posts, max_attempts, limit),
+            ).fetchall()
+        return [row["name"] for row in rows]
+
+    def translation_progress(self, *, category: int, min_posts: int, max_attempts: int) -> dict[str, int]:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT COUNT(*) AS total, COUNT(l.tag) AS done, "
+                "SUM(CASE WHEN l.tag IS NULL AND COALESCE(m.attempts, 0) >= ? THEN 1 ELSE 0 END) AS failed "
+                "FROM tag_catalog c LEFT JOIN tag_localizations l ON l.tag = c.name "
+                "LEFT JOIN tag_translation_misses m ON m.tag = c.name "
+                "WHERE c.category = ? AND c.post_count >= ?",
+                (max_attempts, category, min_posts),
+            ).fetchone()
+        return {"total": row["total"], "done": row["done"], "failed": row["failed"] or 0}
+
+    def record_translation_misses(self, tags: list[str]) -> None:
+        with self._connect() as connection:
+            connection.executemany(
+                "INSERT INTO tag_translation_misses(tag, attempts) VALUES (?, 1) "
+                "ON CONFLICT(tag) DO UPDATE SET attempts = attempts + 1",
+                [(tag,) for tag in tags],
+            )
+
+
+def _escape_like(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

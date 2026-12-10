@@ -8,3 +8,7 @@ class DanbooruUnavailable(Exception):
 
 class DuplicateListName(Exception):
     """A Tag list with that name already exists."""
+
+
+class RelatedTagsOffline(Exception):
+    """Related Tags are Danbooru's live statistics, which the offline Tag Database does not have (ADR 0011)."""

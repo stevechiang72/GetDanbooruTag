@@ -21,3 +21,15 @@ DEFAULT_TAG_LIST_NAME = "預設"
 DANBOORU_CATEGORIES = {0: "general", 1: "artist", 3: "copyright", 4: "character", 5: "meta"}
 # Subject-count tags (1girl, solo, ...) come first in grouped exports; see tag_groups.py for the order.
 SUBJECT_COUNT_TAG = re.compile(r"^(?:\d+\+?(?:girl|boy|other)s?|solo|no_humans|multiple_(?:girls|boys|others))$")
+
+# Local Tag Database (ADR 0011): which Danbooru tags are downloaded, and which get translated in the background.
+TAG_DATABASE_GENERAL_CATEGORIES = "0,5"  # general and meta: every tag with at least one post
+TAG_DATABASE_GENERAL_MIN_POSTS = 1
+TAG_DATABASE_NAMED_CATEGORIES = "3,4"  # copyright and character: only well-known ones, never translated
+TAG_DATABASE_NAMED_MIN_POSTS = 100
+TAG_DATABASE_MAX_AGE = 7 * 24 * 3600  # seconds before an automatic update
+TRANSLATION_CATEGORY = 0
+TRANSLATION_MIN_POSTS = 100
+TRANSLATION_MAX_ATTEMPTS = 2
+# Tags per translation request in the background job and the most localize_tags accepts per provider.
+TRANSLATION_BATCH_SIZES = {"strata": 5, "gemini": 25}
