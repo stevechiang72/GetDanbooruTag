@@ -8,7 +8,12 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 
-from ..constants import LOCALIZATION_BATCH_SIZE, LOCALIZATION_REQUEST_LIMIT, LOCALIZATION_WARNING
+from ..constants import (
+    LOCALIZATION_BATCH_SIZE,
+    LOCALIZATION_REQUEST_LIMIT,
+    LOCALIZATION_WARNING,
+    TRANSLATION_BATCH_SIZES,
+)
 from ..http_helpers import ask_ai, danbooru_required, selected_provider
 from ..models import (
     DescribeRequest,
@@ -202,8 +207,10 @@ def register(
 
         missing = [tag for tag in tags if tag not in cached]
         provider_failed = False
-        for start in range(0, len(missing), LOCALIZATION_BATCH_SIZE):
-            batch = missing[start : start + LOCALIZATION_BATCH_SIZE]
+        # A local model gets small batches; a remote one takes a whole request's tags in one call.
+        batch_size = TRANSLATION_BATCH_SIZES.get(provider, LOCALIZATION_BATCH_SIZE)
+        for start in range(0, len(missing), batch_size):
+            batch = missing[start : start + batch_size]
             batch_result = request_localization_batch(batch)
             if batch_result is None:
                 provider_failed = True

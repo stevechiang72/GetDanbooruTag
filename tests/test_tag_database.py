@@ -176,16 +176,72 @@ def test_translation_covers_popular_general_tags_without_touching_existing_chine
     assert (progress["done"], progress["total"], progress["failed"]) == (3, 4, 1)
 
 
-def test_translation_uses_bigger_batches_for_gemini(tmp_path):
+def test_remote_providers_get_bigger_batches_sent_four_at_a_time(tmp_path):
     store, service = make(tmp_path)
     service.sync()
-    store.update({"inference_provider": "gemini"})
-    general = [{"name": f"tag_{index}", "category": 0, "post_count": 200 + index} for index in range(30)]
+    store.update({"inference_provider": "openrouter"})
+    general = [{"name": f"tag_{index}", "category": 0, "post_count": 200 + index} for index in range(120)]
     store.save_catalog_tags(general, 1)
 
     service.translate_batch()
 
-    assert len(service._ai.calls[0]) == 25
+    # 4 known general tags + 120 new ones; the first round takes the 100 most used, 25 per request.
+    assert sorted(len(call) for call in service._ai.calls) == [25, 25, 25, 25]
+    assert service.status()["translation"]["done"] == 100
+
+
+class BlockingAi(TranslatingAi):
+    """Every request waits until all four have arrived, which only happens if they are sent together."""
+
+    def __init__(self):
+        super().__init__()
+        self.barrier = threading.Barrier(4, timeout=5)
+
+    def localize_tags(self, tags: list[str]):
+        self.barrier.wait()
+        return super().localize_tags(tags)
+
+
+def test_the_four_requests_of_a_round_run_at_the_same_time(tmp_path):
+    store, service = make(tmp_path, ai=BlockingAi())
+    service.sync()
+    store.update({"inference_provider": "gemini"})
+    store.save_catalog_tags([{"name": f"tag_{i}", "category": 0, "post_count": 200 + i} for i in range(120)], 1)
+
+    assert service.translate_batch()  # would raise BrokenBarrierError (a failed round) if sent one by one
+    assert len(service._ai.calls) == 4
+
+
+class FlakyAi(TranslatingAi):
+    """Fails the batch containing one tag the first time it is asked."""
+
+    def __init__(self, flaky: str):
+        super().__init__()
+        self.flaky = flaky
+        self.failed_once = False
+        self.lock = threading.Lock()
+
+    def localize_tags(self, tags: list[str]):
+        with self.lock:
+            fail = self.flaky in tags and not self.failed_once
+            self.failed_once = self.failed_once or fail
+        if fail:
+            self.calls.append(list(tags))
+            raise RuntimeError("timeout")
+        return super().localize_tags(tags)
+
+
+def test_only_the_failed_batch_of_a_round_is_retried(tmp_path):
+    ai = FlakyAi("tag_10")
+    store, service = make(tmp_path, ai=ai)
+    service.sync()
+    store.update({"inference_provider": "openrouter"})
+    store.save_catalog_tags([{"name": f"tag_{i}", "category": 0, "post_count": 200 + i} for i in range(100)], 1)
+
+    assert service.translate_batch()
+
+    assert len(ai.calls) == 5  # four batches, then the failed one again
+    assert service.status()["translation"]["done"] == 100
 
 
 def test_translation_gives_up_after_repeated_failures_and_resumes_on_request(tmp_path):
@@ -306,11 +362,11 @@ def test_a_manual_update_interrupts_translation_after_the_current_batch(tmp_path
     holder["service"] = service
     service.sync()
     store.update({"inference_provider": "gemini"})
-    store.save_catalog_tags([{"name": f"tag_{i}", "category": 0, "post_count": 200 + i} for i in range(60)], 1)
+    store.save_catalog_tags([{"name": f"tag_{i}", "category": 0, "post_count": 200 + i} for i in range(160)], 1)
 
-    service.run_once()  # translates one batch, then stops for the requested update
+    service.run_once()  # finishes the round in flight (four requests), then stops for the requested update
 
-    assert len(ai.calls) == 1
+    assert len(ai.calls) == 4
     assert service._needs_sync()
 
 

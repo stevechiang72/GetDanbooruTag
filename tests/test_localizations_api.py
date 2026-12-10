@@ -57,6 +57,22 @@ def test_localizations_are_processed_in_batches_of_five_and_cached():
     assert ai.calls == [tags[:5], tags[5:10], tags[10:]]
 
 
+
+def test_a_remote_provider_translates_a_whole_request_in_one_call():
+    from backend.app.memory import MemorySettingsStore
+
+    ai = BatchLocalizer()
+    settings = MemorySettingsStore()
+    settings.update({"inference_provider": "openrouter"})
+    client = TestClient(create_app(danbooru_gateway=EmptyGateway(), ai_provider=ai, settings_store=settings))
+    tags = [f"tag_{index}" for index in range(12)]
+
+    response = client.post("/api/localizations", json={"tags": tags})
+
+    assert response.json()["provider"] == "openrouter"
+    assert ai.calls == [tags]
+
+
 class MissingAndNoisyLocalizer(BatchLocalizer):
     def localize_tags(self, tags: list[str]):
         self.calls.append(list(tags))

@@ -184,6 +184,7 @@ def test_openrouter_sends_the_key_as_a_bearer_header_and_skips_strata_options():
     assert sent["model"] == "google/gemini-2.5-flash"
     assert sent["response_format"] == {"type": "json_object"}
     assert "chat_template_kwargs" not in sent and "frequency_penalty" not in sent
+    assert sent["reasoning"] == {"effort": "low"}
 
 
 def test_openrouter_without_a_key_fails_without_calling_out():
@@ -210,3 +211,23 @@ def test_openrouter_connection_check_verifies_the_key_and_the_model():
     with pytest.raises(httpx.HTTPStatusError):
         provider.check_connection()
     assert seen == ["/api/v1/key", "/api/v1/models/google/gemini-2.5-flash/endpoints"]
+
+
+def test_a_model_that_rejects_the_reasoning_setting_is_asked_again_without_it():
+    sent: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        if "reasoning" in body:
+            return httpx.Response(400, json={"error": {"message": "Reasoning is not supported by this model"}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"tags": [{"name": "blue_eyes"}]}'}}]})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    provider = ConfiguredAiProvider(OpenRouterSettings(), OpenRouterCredentials(), client=client)
+
+    assert [item["name"] for item in provider.infer_candidates("藍色眼睛")] == ["blue_eyes"]
+    provider.infer_candidates("藍色眼睛")
+
+    assert ["reasoning" in body for body in sent] == [True, False, False]
+    assert all(body["response_format"] == {"type": "json_object"} for body in sent)

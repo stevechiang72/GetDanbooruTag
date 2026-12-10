@@ -14,6 +14,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Protocol
@@ -26,6 +27,7 @@ from .constants import (
     TAG_DATABASE_NAMED_MIN_POSTS,
     TRANSLATION_BATCH_SIZES,
     TRANSLATION_CATEGORY,
+    TRANSLATION_CONCURRENCY,
     TRANSLATION_MAX_ATTEMPTS,
     TRANSLATION_MIN_POSTS,
 )
@@ -376,17 +378,22 @@ class TagDatabaseService:
             yield from iterator
 
     def translate_batch(self) -> bool:
-        """Translate one batch; False when there is nothing (left) to do, the job is paused or it gave up."""
+        """Translate one round; False when there is nothing (left) to do, the job is paused or it gave up.
+
+        A round is up to TRANSLATION_CONCURRENCY batches sent at once (one for a local model). Batches that
+        fail are retried together, outside the AI gate, and the job pauses when one fails three times.
+        """
         with self._lock:
             if self._translation["state"] in ("paused", "failed") or not self._ready:
                 return False
         settings = self._store.get()
         provider = settings.get("inference_provider", "strata")
         model = settings.get(f"{provider}_model", "")
+        batch_size = TRANSLATION_BATCH_SIZES.get(provider, 5)
         tags = self._store.untranslated_tags(
             category=TRANSLATION_CATEGORY,
             min_posts=TRANSLATION_MIN_POSTS,
-            limit=TRANSLATION_BATCH_SIZES.get(provider, 5),
+            limit=batch_size * TRANSLATION_CONCURRENCY.get(provider, 1),
             max_attempts=TRANSLATION_MAX_ATTEMPTS,
         )
         if not tags:
@@ -397,29 +404,47 @@ class TagDatabaseService:
             # A pause that arrived since the check above wins; this batch still finishes.
             if self._translation["state"] == "idle":
                 self._translation = {"state": "running", "error": None}
-        failures = 0
-        while True:
-            try:
-                with self._gate.background():
-                    localized = self._ai.localize_tags(tags)
+        pending = [tags[start : start + batch_size] for start in range(0, len(tags), batch_size)]
+        for attempt in range(1, TRANSLATION_FAILURE_LIMIT + 1):
+            with self._gate.background():
+                results = self._send_batches(pending)
+            failed: list[list[str]] = []
+            for batch, localized in zip(pending, results):
+                if localized is None:
+                    failed.append(batch)
+                    continue
+                accepted = accepted_localizations(batch, localized if isinstance(localized, list) else [])
+                if accepted:
+                    self._store.save_localizations(list(accepted.values()), provider=provider, model=model)
+                missed = [tag for tag in batch if tag not in accepted]
+                if missed:
+                    self._store.record_translation_misses(missed)
+            pending = failed
+            if not pending:
+                return True
+            if attempt == TRANSLATION_FAILURE_LIMIT:
                 break
+            if self._stop.wait(self._retry_delay):
+                return False
+        # Never fall back to the other provider (ADR 0001); wait for the user to resume.
+        with self._lock:
+            self._translation = {
+                "state": "failed",
+                "error": "目前選擇的 AI 服務無法使用，背景翻譯已暫停；確認設定後按「繼續翻譯」。",
+            }
+        return False
+
+    def _send_batches(self, batches: list[list[str]]) -> list[Any]:
+        """Ask the provider for every batch at once; a failed batch's result is None."""
+
+        def send(batch: list[str]) -> Any:
+            try:
+                return self._ai.localize_tags(batch)
             except Exception as error:
-                failures += 1
                 logger.error("Background translation failed: %s", type(error).__name__)
-                if failures >= TRANSLATION_FAILURE_LIMIT:
-                    # Never fall back to the other provider (ADR 0001); wait for the user to resume.
-                    with self._lock:
-                        self._translation = {
-                            "state": "failed",
-                            "error": "目前選擇的 AI 服務無法使用，背景翻譯已暫停；確認設定後按「繼續翻譯」。",
-                        }
-                    return False
-                if self._stop.wait(self._retry_delay):
-                    return False
-        accepted = accepted_localizations(tags, localized if isinstance(localized, list) else [])
-        if accepted:
-            self._store.save_localizations(list(accepted.values()), provider=provider, model=model)
-        missed = [tag for tag in tags if tag not in accepted]
-        if missed:
-            self._store.record_translation_misses(missed)
-        return True
+                return None
+
+        if len(batches) == 1:
+            return [send(batches[0])]
+        with ThreadPoolExecutor(max_workers=len(batches), thread_name_prefix="tag-translation") as pool:
+            return list(pool.map(send, batches))

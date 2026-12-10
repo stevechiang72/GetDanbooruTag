@@ -18,6 +18,10 @@ SCENE_TAG_LIMIT = 30
 # Greedy decoding on Strata's heavily quantized model can loop on one character until its ~268-token cap cuts the
 # JSON off (structured_output_failed); a mild frequency penalty breaks the loop.
 STRATA_FREQUENCY_PENALTY = 0.5
+JSON_OBJECT = {"type": "json_object"}
+OPENROUTER_REASONING = {"effort": "low"}
+# Words in a 400 answer that mean the server rejected that optional field.
+OPTIONAL_FIELD_WORDS = {"response_format": ("response_format", "json_object"), "reasoning": ("reasoning",)}
 
 
 def parse_json_answer(text: str) -> dict[str, Any]:
@@ -39,7 +43,8 @@ class ConfiguredAiProvider:
         self.settings = settings
         self.credentials = credentials
         self._client = client or httpx.Client(timeout=45)
-        self._no_json_object: set[str] = set()
+        # (server and model, optional request field) pairs the server rejected; sent without them afterwards.
+        self._unsupported: set[tuple[str, str]] = set()
 
     def infer_candidates(self, query: str) -> list[dict[str, Any]]:
         return self._request(query, "將此中文或英文概念轉成可能存在的 Danbooru 英文標籤")
@@ -162,13 +167,18 @@ class ConfiguredAiProvider:
             # Strata serves a reasoning model; thinking pushes a 5-tag batch past the client timeout.
             "chat_template_kwargs": {"enable_thinking": False},
         }
-        return self._chat_completion(f"{endpoint}/v1/chat/completions", {}, payload, prompt)
+        return self._chat_completion(
+            f"{endpoint}/v1/chat/completions", {}, payload, prompt, {"response_format": JSON_OBJECT}
+        )
 
     def _openrouter(self, prompt: str, settings: dict[str, str]) -> dict[str, Any]:
         """OpenRouter speaks the OpenAI chat API; the key goes in the Authorization header, never the URL."""
         headers = {"Authorization": f"Bearer {self._openrouter_key()}"}
         payload = {"model": settings["openrouter_model"]}
-        return self._chat_completion(f"{OPENROUTER_API}/chat/completions", headers, payload, prompt)
+        # Low reasoning effort: some routed models otherwise think for thousands of tokens on a 25-tag
+        # translation (measured 13-26 s instead of 3-5 s). Some reasoning models refuse to disable it entirely.
+        optional = {"response_format": JSON_OBJECT, "reasoning": OPENROUTER_REASONING}
+        return self._chat_completion(f"{OPENROUTER_API}/chat/completions", headers, payload, prompt, optional)
 
     def _openrouter_key(self) -> str:
         api_key = self.credentials.get_secret("openrouter_api_key")
@@ -177,7 +187,12 @@ class ConfiguredAiProvider:
         return api_key
 
     def _chat_completion(
-        self, url: str, headers: dict[str, str], extra: dict[str, Any], prompt: str
+        self,
+        url: str,
+        headers: dict[str, str],
+        extra: dict[str, Any],
+        prompt: str,
+        optional: dict[str, Any],
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             **extra,
@@ -185,18 +200,25 @@ class ConfiguredAiProvider:
             "temperature": 0,
             "messages": [{"role": "user", "content": prompt}],
         }
-        # Some OpenAI-compatible servers (LM Studio) and some OpenRouter models reject json_object; remember
-        # that per server and model and go without.
-        feature_key = f"{url} {payload['model']}"
-        if feature_key not in self._no_json_object:
-            payload["response_format"] = {"type": "json_object"}
+        # Optional fields some servers or models reject (LM Studio: json_object; some OpenRouter models:
+        # reasoning). A rejection is remembered per server and model and the request is sent without the field.
+        model_key = f"{url} {payload['model']}"
+        for name, value in optional.items():
+            if (model_key, name) not in self._unsupported:
+                payload[name] = value
         response = self._client.post(url, headers=headers, json=payload)
-        # Only a rejection that names the feature means that; a bad model name or an oversized prompt is
-        # also a 400 and must not cost this server its structured output until the next restart.
-        rejected = any(word in response.text for word in ("response_format", "json_object"))
-        if response.status_code == 400 and "response_format" in payload and rejected:
-            self._no_json_object.add(feature_key)
-            del payload["response_format"]
+        while response.status_code == 400:
+            # Only a rejection that names the field means that; a bad model name or an oversized prompt is
+            # also a 400 and must not cost this server the field until the next restart.
+            text = response.text.lower()
+            rejected = next(
+                (name for name in optional if name in payload and any(word in text for word in OPTIONAL_FIELD_WORDS[name])),
+                None,
+            )
+            if rejected is None:
+                break
+            self._unsupported.add((model_key, rejected))
+            del payload[rejected]
             response = self._client.post(url, headers=headers, json=payload)
         response.raise_for_status()
         return parse_json_answer(response.json()["choices"][0]["message"]["content"])

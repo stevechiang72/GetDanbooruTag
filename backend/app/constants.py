@@ -34,6 +34,9 @@ TRANSLATION_MIN_POSTS = 100
 TRANSLATION_MAX_ATTEMPTS = 2
 # Tags per translation request in the background job and the most localize_tags accepts per provider.
 TRANSLATION_BATCH_SIZES = {"strata": 5, "gemini": 25, "openrouter": 25}
+# Requests the background translation sends at once: a local model runs one inference at a time, remote APIs
+# answer several in parallel.
+TRANSLATION_CONCURRENCY = {"strata": 1, "gemini": 4, "openrouter": 4}
 
 # AI providers the user can select (ADR 0001, 0012) and how the UI and messages name them.
 ProviderName = Literal["strata", "gemini", "openrouter"]
