@@ -8,3 +8,7 @@ frontend/.vite/
 frontend/*.tsbuildinfo
 *.sqlite3
 *.db
+
+# Standalone edition build outputs (ADR 0015); the seed holds your Tag Database.
+build/
+dist-standalone/

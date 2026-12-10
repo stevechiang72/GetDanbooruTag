@@ -30,7 +30,13 @@ def register(
     settings_store: SettingsStore,
     credential_store: CredentialStore,
     backup_store: BackupStore | None,
+    standalone: bool = False,
 ) -> None:
+    def no_ai_in_standalone() -> None:
+        # The standalone edition has no AI provider and never stores keys (ADR 0015).
+        if standalone:
+            raise HTTPException(status_code=409, detail="離線版沒有 AI 功能，也不會儲存任何 API Key。")
+
     def settings_response() -> SettingsResponse:
         settings = settings_store.get()
         return SettingsResponse(
@@ -75,6 +81,7 @@ def register(
     @app.post("/api/settings/test", response_model=ConnectionTestResponse)
     def test_ai_connection() -> ConnectionTestResponse:
         """Check the saved settings against the selected provider, so a typo shows up before the first search."""
+        no_ai_in_standalone()
         provider, _ = selected_provider(settings_store)
         name = PROVIDER_NAMES[provider]
         try:
@@ -86,15 +93,18 @@ def register(
 
     @app.put("/api/credentials/gemini", response_model=CredentialStatusResponse)
     def set_gemini_credential(request: CredentialRequest) -> CredentialStatusResponse:
+        no_ai_in_standalone()
         credential_store.set("gemini_api_key", request.api_key)
         return CredentialStatusResponse(configured=True)
 
     @app.put("/api/credentials/openrouter", response_model=CredentialStatusResponse)
     def set_openrouter_credential(request: CredentialRequest) -> CredentialStatusResponse:
+        no_ai_in_standalone()
         credential_store.set("openrouter_api_key", request.api_key)
         return CredentialStatusResponse(configured=True)
 
     @app.put("/api/credentials/danbooru", response_model=CredentialStatusResponse)
     def set_danbooru_credential(request: CredentialRequest) -> CredentialStatusResponse:
+        no_ai_in_standalone()
         credential_store.set("danbooru_api_key", request.api_key)
         return CredentialStatusResponse(configured=True)

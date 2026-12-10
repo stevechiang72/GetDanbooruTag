@@ -37,6 +37,8 @@ from ..tag_groups import BROWSABLE_GROUPS, CATALOG, GROUPS, classify
 
 logger = logging.getLogger(__name__)
 
+NO_AI_DETAIL = "離線版沒有 AI 功能；請用左側分類或搜尋找 Tag。"
+
 
 def _has_chinese_name(candidate: dict[str, Any]) -> bool:
     name = candidate.get("chinese_name")
@@ -58,7 +60,9 @@ def register(
     settings_store: SettingsStore,
     similar_tags: Callable[[str], list[dict[str, Any]]] | None = None,
     tag_browser: TagBrowser | None = None,
+    allow_ai: bool = True,
 ) -> None:
+    """allow_ai is False in the standalone edition (ADR 0015): no AI fallback, scene description or translation."""
     def attach_cached_chinese(
         candidates: list[dict[str, Any]],
     ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -85,6 +89,8 @@ def register(
                     candidate["description"] = cached[name].get("description", "")
                     candidate["localization_source"] = "cache"
 
+        if not allow_ai:
+            return result, []
         pending = list(dict.fromkeys(
             candidate["name"]
             for candidate in result
@@ -129,7 +135,7 @@ def register(
         else:
             with danbooru_required():
                 candidates = danbooru_gateway.search_tags(query)
-        if not candidates:
+        if not candidates and allow_ai:
             inferred = ask_ai(lambda: ai_provider.infer_candidates(query), "search")
             with danbooru_required():
                 candidates = verify_inferred(inferred)
@@ -139,6 +145,8 @@ def register(
     @app.post("/api/describe", response_model=SearchResponse)
     def describe_scene(request: DescribeRequest) -> SearchResponse:
         """AI Inference for a whole scene description; only tags that exist on Danbooru are returned."""
+        if not allow_ai:
+            raise HTTPException(status_code=409, detail=NO_AI_DETAIL)
         inferred = ask_ai(lambda: ai_provider.infer_scene_tags(request.text), "scene description")
         with danbooru_required():
             verified = verify_inferred(inferred)
@@ -262,7 +270,8 @@ def register(
         cached = {} if request.refresh else localization_store.get_localizations(tags)
         accepted: dict[str, dict[str, str]] = {}
 
-        missing = [tag for tag in tags if tag not in cached]
+        # The standalone edition only answers from the cache.
+        missing = [tag for tag in tags if tag not in cached] if allow_ai else []
         provider_failed = False
         # A local model gets small batches; a remote one takes a whole request's tags in one call.
         batch_size = TRANSLATION_BATCH_SIZES.get(provider, LOCALIZATION_BATCH_SIZE)

@@ -42,6 +42,8 @@ export type Attempt = (action: () => Promise<void>) => Promise<void>;
 
 export type TagDatabaseStatus = {
   available: boolean;
+  /** 離線版：資料庫固定不更新，沒有 AI 與 API Key 設定。 */
+  standalone?: boolean;
   ready: boolean;
   /** 本機資料庫含有找相似 Tag 用的資料（群組頁、上下層關係）。 */
   similar_ready?: boolean;

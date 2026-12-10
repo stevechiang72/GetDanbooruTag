@@ -8,6 +8,10 @@ export function isDatabaseBusy(status: TagDatabaseStatus | null): boolean {
 /** 頁首顯示的一行狀態；沒有本機資料庫功能時不顯示。 */
 export function databaseSummary(status: TagDatabaseStatus | null): string | null {
   if (!status?.available) return null;
+  if (status.standalone) {
+    const date = status.last_synced_at ? ` · 資料日期 ${status.last_synced_at.slice(0, 10)}` : "";
+    return `離線版 · ${(status.counts?.tags ?? 0).toLocaleString()} 個 Tag${date}`;
+  }
   const sync = status.sync;
   const translation = status.translation;
   if (sync?.state === "running") {

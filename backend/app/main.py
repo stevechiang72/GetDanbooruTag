@@ -55,7 +55,9 @@ def create_app(
     preset_store: PresetStore | None = None,
     backup_store: BackupStore | None = None,
     tag_database_service: TagDatabaseService | None = None,
+    standalone: bool = False,
 ) -> FastAPI:
+    """standalone builds the offline edition's routes (ADR 0015): no AI, no keys, no downloads."""
     app = FastAPI(title="Danbooru Tag Explorer")
     tag_list_store = tag_list_store or MemoryTagListStore()
     settings_store = settings_store or MemorySettingsStore()
@@ -75,17 +77,19 @@ def create_app(
         settings_store=settings_store,
         similar_tags=tag_database_service.similar_tags if tag_database_service else None,
         tag_browser=tag_database_service,
+        allow_ai=not standalone,
     )
     tag_list.register(app, tag_list_store=tag_list_store, exporter=exporter, localization_store=localization_store)
     tag_lists.register(app, tag_list_store=tag_list_store, exporter=exporter)
     prompts.register(app, tag_list_store=tag_list_store, preset_store=preset_store, exporter=exporter)
-    tag_database.register(app, service=tag_database_service)
+    tag_database.register(app, service=tag_database_service, standalone=standalone)
     settings.register(
         app,
         ai_provider=ai_provider,
         settings_store=settings_store,
         credential_store=credential_store,
         backup_store=backup_store,
+        standalone=standalone,
     )
     return app
 
@@ -134,9 +138,14 @@ def create_default_app() -> FastAPI:
             service.stop()
 
     app.router.lifespan_context = lifespan
+    serve_frontend(app, Path(__file__).resolve().parents[2] / "frontend" / "dist")
+    return app
+
+
+def serve_frontend(app: FastAPI, frontend_dir: Path) -> None:
+    """Serve the built UI and accept only requests addressed to this machine."""
     # Reject requests whose Host is not this machine, which blocks DNS-rebinding from web pages.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
-    frontend_dir = Path(__file__).resolve().parents[2] / "frontend" / "dist"
     if frontend_dir.exists():
         app.mount("/assets", StaticFiles(directory=frontend_dir / "assets"), name="assets")
 
@@ -148,4 +157,3 @@ def create_default_app() -> FastAPI:
         @app.get("/", include_in_schema=False)
         def unbuilt_index() -> dict[str, str]:
             return {"message": "前端尚未建置。請先執行 npm run build。"}
-    return app

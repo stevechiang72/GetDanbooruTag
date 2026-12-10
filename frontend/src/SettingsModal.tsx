@@ -46,6 +46,7 @@ function describeRestore(summary: RestoreSummary): string {
 
 export function SettingsModal({ settings, onClose, onSettings, onRestored, setMessage, database, onDatabase }: Props) {
   const [testing, setTesting] = useState(false);
+  const standalone = Boolean(database?.standalone);
   // 設定視窗蓋住整個頁面，所以結果顯示在視窗內，而不是頁面上方的狀態列。
   const [status, setStatus] = useState<{ text: string; ok: boolean } | null>(null);
 
@@ -162,6 +163,18 @@ export function SettingsModal({ settings, onClose, onSettings, onRestored, setMe
           {status.text}
         </p>
       )}
+      {standalone && (
+        <div className="credential backup">
+          <div className="modal-head">
+            <h2>設定（離線版）</h2>
+            <button type="button" onClick={onClose}>
+              ×
+            </button>
+          </div>
+          <p>離線版不連網、不使用任何 AI 或 API Key；所有 Tag 與中文名稱都來自程式內附的 Tag 資料庫。</p>
+        </div>
+      )}
+      {!standalone && (
       <form ref={form} onSubmit={saveSettings}>
         <div className="modal-head">
           <h2>設定</h2>
@@ -210,6 +223,8 @@ export function SettingsModal({ settings, onClose, onSettings, onRestored, setMe
           {testing ? "測試中…" : "儲存並測試連線"}
         </button>
       </form>
+      )}
+      {!standalone && (
       <div className="credentials">
         {(["openrouter", "gemini"] as const).map(provider => (
           <form key={provider} className="credential" onSubmit={event => saveKey(provider, event)}>
@@ -223,14 +238,22 @@ export function SettingsModal({ settings, onClose, onSettings, onRestored, setMe
           </form>
         ))}
       </div>
+      )}
       {database?.available && (
         <div className="credential backup">
           <h3>本機 Tag 資料庫</h3>
+          {standalone ? (
+            <p>
+              程式內附的固定資料庫（不會更新）：一般與 meta Tag 全部、角色與作品 Tag（貼文 100 以上），連同別名、其他語言名稱、
+              Danbooru 的 Tag 群組頁與上下層關係。畫師與冷門角色不在資料庫中。
+            </p>
+          ) : (
           <p>
             從 Danbooru 一次下載一般與 meta Tag（全部）、角色與作品 Tag（貼文 100 以上），連同別名與其他語言名稱；
             完成後搜尋完全離線，相關 Tag 不提供。畫師與冷門角色不在資料庫中，會顯示為查無。
             貼文 100 以上的一般 Tag 會用目前選擇的 AI 在背景翻成中文，你自己改過的中文不會被覆蓋。
           </p>
+          )}
           <dl className="database-stats">
             <dt>狀態</dt>
             <dd>
@@ -247,7 +270,10 @@ export function SettingsModal({ settings, onClose, onSettings, onRestored, setMe
               </>
             )}
             <dt>最後更新</dt>
-            <dd>{database.last_synced_at ? new Date(database.last_synced_at).toLocaleString() : "從未"}（超過 7 天會自動更新）</dd>
+            <dd>
+              {database.last_synced_at ? new Date(database.last_synced_at).toLocaleString() : "從未"}
+              {standalone ? "（固定，不會更新）" : "（超過 7 天會自動更新）"}
+            </dd>
             <dt>Tag 數</dt>
             <dd>
               {(database.counts?.tags ?? 0).toLocaleString()} 個，別名 {(database.counts?.aliases ?? 0).toLocaleString()}、其他名稱{" "}
@@ -266,6 +292,8 @@ export function SettingsModal({ settings, onClose, onSettings, onRestored, setMe
               </>
             )}
           </dl>
+          {!standalone && (
+          <>
           <button
             type="button"
             disabled={database.sync?.state === "running"}
@@ -281,6 +309,8 @@ export function SettingsModal({ settings, onClose, onSettings, onRestored, setMe
             <button type="button" className="ghost" onClick={() => databaseAction("/api/tag-database/translation", { action: "pause" })}>
               暫停翻譯
             </button>
+          )}
+          </>
           )}
         </div>
       )}

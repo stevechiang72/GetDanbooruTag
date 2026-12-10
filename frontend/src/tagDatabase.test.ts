@@ -11,6 +11,11 @@ const ready: TagDatabaseStatus = {
 };
 
 describe("databaseSummary", () => {
+  it("shows the fixed snapshot in the standalone edition", () => {
+    const status: TagDatabaseStatus = { ...ready, standalone: true, last_synced_at: "2026-12-10T05:30:00+00:00" };
+    expect(databaseSummary(status)).toBe("離線版 · 210,000 個 Tag · 資料日期 2026-12-10");
+  });
+
   it("says nothing when the server has no Tag Database", () => {
     expect(databaseSummary({ available: false, ready: false })).toBeNull();
   });

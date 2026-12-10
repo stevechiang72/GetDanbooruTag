@@ -88,6 +88,8 @@ export function App() {
   const [enqueueList] = useState(createSerialQueue);
   // 本機 Tag 資料庫就緒後完全離線；「常一起出現」是 Danbooru 的即時統計，離線時不提供。
   const offline = Boolean(database?.ready);
+  // 離線版（ADR 0015）：沒有 AI，資料庫固定。
+  const standalone = database?.standalone === true;
 
   // 背景下載或翻譯時每 3 秒更新一次狀態，平時每 30 秒。
   useEffect(() => {
@@ -168,6 +170,7 @@ export function App() {
     isCurrent: () => boolean,
     apply: (localized: LocalizationsPayload["localizations"]) => void,
   ) {
+    if (database?.standalone) return;
     for (const batch of chunks([...new Set(pending)], LOCALIZATION_CHUNK)) {
       setLocalizing(count => count + 1);
       try {
@@ -301,7 +304,13 @@ export function App() {
       });
       if (!isCurrent()) return;
       showResults("search", text, data, isCurrent);
-      if (!data.candidates.length) setMessage(`找不到「${text}」；可以換個說法，或確認 AI 設定後再搜尋。`);
+      if (!data.candidates.length) {
+        setMessage(
+          standalone
+            ? `找不到「${text}」；可以換個說法，或從左側分類找。`
+            : `找不到「${text}」；可以換個說法，或確認 AI 設定後再搜尋。`,
+        );
+      }
     } catch (error) {
       if (isCurrent() && !isAbort(error)) setMessage(error instanceof Error ? error.message : "搜尋失敗");
     } finally {
@@ -471,6 +480,7 @@ export function App() {
             void search();
           }}
         >
+          {!standalone && (
           <div className="query-mode" role="radiogroup" aria-label="輸入方式">
             {(
               [
@@ -490,6 +500,7 @@ export function App() {
               </label>
             ))}
           </div>
+          )}
           <input
             type="search"
             value={query}
@@ -539,7 +550,9 @@ export function App() {
               </h2>
               <p className="hint">
                 {results?.kind === "suggest"
-                  ? "本機資料庫的結果。沒找到想要的？按 Enter 做完整搜尋（找不到時會用 AI 推測）。"
+                  ? standalone
+                    ? "邊打字邊找的結果。按 Enter 可以再搜尋一次全部 Tag。"
+                    : "本機資料庫的結果。沒找到想要的？按 Enter 做完整搜尋（找不到時會用 AI 推測）。"
                   : mode === "positive"
                     ? "點一下加入，再點一下移除；右鍵直接加入負面。滑鼠停在 Tag 上可看說明。"
                     : "目前點選會加入「負面」（不想出現的內容）；右側可切回正向。"}

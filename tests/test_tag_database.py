@@ -339,7 +339,7 @@ def test_status_reports_readiness_and_translation_progress(offline_client):
 def test_apps_without_the_service_report_it_unavailable():
     client = TestClient(create_app(danbooru_gateway=EmptyGateway(), ai_provider=NoopAiProvider()))
 
-    assert client.get("/api/tag-database").json() == {"available": False, "ready": False}
+    assert client.get("/api/tag-database").json() == {"available": False, "ready": False, "standalone": False}
 
 
 class InterruptingAi(TranslatingAi):
