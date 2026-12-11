@@ -5,12 +5,14 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .traditional import to_traditional
+
 
 def accepted_localizations(
     requested_tags: list[str],
     localized: list[dict[str, Any]],
 ) -> dict[str, dict[str, str]]:
-    """Keep only translations that exactly match a requested tag once."""
+    """Keep only translations that exactly match a requested tag once, in Traditional Chinese (ADR 0023)."""
     allowed = set(requested_tags)
     accepted: dict[str, dict[str, str]] = {}
     for item in localized:
@@ -29,7 +31,7 @@ def accepted_localizations(
         clean_description = re.sub(r"^(?:描述|說明)\s*[:：]\s*", "", clean_description)
         accepted[name] = {
             "name": name,
-            "chinese_name": chinese_name.strip(),
-            "description": clean_description,
+            "chinese_name": to_traditional(chinese_name.strip()),
+            "description": to_traditional(clean_description),
         }
     return accepted

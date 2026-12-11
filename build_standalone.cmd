@@ -18,6 +18,7 @@ cd ..
   --name DanbooruTagExplorer ^
   --paths "%CD%" ^
   --collect-submodules uvicorn ^
+  --collect-all opencc ^
   --add-data "%CD%\frontend\dist;frontend_dist" ^
   --add-data "%CD%\build\standalone\seed;seed" ^
   --workpath build\pyinstaller --specpath build\pyinstaller ^

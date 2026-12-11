@@ -5,6 +5,8 @@ if not exist ".venv\Scripts\python.exe" (
   py -3 -m venv .venv || goto :error
   .venv\Scripts\python.exe -m pip install -r requirements.txt || goto :error
 )
+rem An existing environment may predate a newer requirement (opencc, ADR 0023).
+.venv\Scripts\python.exe -c "import opencc" 2>nul || .venv\Scripts\python.exe -m pip install -r requirements.txt || goto :error
 if not exist "frontend\node_modules" (
   cd frontend
   call npm ci || goto :error

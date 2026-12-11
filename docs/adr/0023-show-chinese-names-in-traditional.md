@@ -1,0 +1,9 @@
+# Show Chinese names in Traditional Chinese
+
+**AI translations sometimes come back in Simplified Chinese** even when asked for Traditional (82 of 25,308 stored names and 122 descriptions when this was written), so the same screen mixed 單辮 and 双辫. ADR 0019 made the two scripts match each other for searching; this decision is about what is shown.
+
+**Converted with OpenCC, not by asking the AI again.** OpenCC's `s2tw` is phrase-aware (头发 becomes 頭髮, 干燥 乾燥, while 皇后 and 干部 come out right), needs no API calls, works offline and gives the same answer every time. It is a pinned dependency (`opencc==1.4.2`, a prebuilt wheel), and the standalone build collects its dictionaries (`--collect-all opencc`). `s2tw` changes characters and Taiwan forms only, never vocabulary (`s2twp` would turn 视频 into 影片).
+
+**Only text that is clearly Simplified is converted** (`traditional.to_traditional`). Running `s2tw` over text that is already Traditional damages it: 液面 became 液麵 and 這傢伙 這傢夥. So a text is converted only when it holds a character written solely in Simplified (发, 头, 装); characters that are also ordinary Traditional ones (台, 里, 后, 干, 面…) do not count. Text with kana or Hangul is left alone, since Japanese and Korean names share characters with Simplified Chinese.
+
+**Where it applies.** Every accepted AI translation (`accepted_localizations`, used by the localization route and the background job) is converted before it is stored, and migration 9 converts the names and descriptions already in `tag_localizations`, recomputing `chinese_key`. Danbooru's own other names (`tag_catalog_other_names`) and the user's own text (mappings, trigger words) are never changed. The standalone edition runs the migration on its own database at start, and `build_seed` runs it on the seed, so the next release ships converted names.

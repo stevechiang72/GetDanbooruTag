@@ -12,6 +12,7 @@ from typing import Any
 
 from . import backup
 from .catalog_store import CatalogStoreMixin, migrate_tag_database, migrate_tag_similarity
+from .traditional import to_traditional
 from .trigger_words import plan_links
 from .zh_fold import fold
 from .constants import DEFAULT_OPENROUTER_MODEL, DEFAULT_TAG_LIST_NAME, RECENT_TAG_LIMIT
@@ -154,6 +155,11 @@ class SqliteStore(CatalogStoreMixin):
     def _migration_8_lora_presets(connection: sqlite3.Connection) -> None:
         # LoRA presets (ADR 0021): named trigger text to put into any list's trigger words.
         connection.execute("CREATE TABLE IF NOT EXISTS lora_presets (name TEXT PRIMARY KEY, text TEXT NOT NULL)")
+
+    @staticmethod
+    def _migration_9_traditional_names(connection: sqlite3.Connection) -> None:
+        # Chinese names and descriptions that an AI returned in Simplified are shown in Traditional (ADR 0023).
+        convert_localizations_to_traditional(connection)
 
     @staticmethod
     def _migration_7_chinese_fold(connection: sqlite3.Connection) -> None:
@@ -744,4 +750,19 @@ SqliteStore.MIGRATIONS = [
     SqliteStore._migration_6_trigger_words,
     SqliteStore._migration_7_chinese_fold,
     SqliteStore._migration_8_lora_presets,
+    SqliteStore._migration_9_traditional_names,
 ]
+
+
+def convert_localizations_to_traditional(connection: sqlite3.Connection) -> int:
+    """Rewrite Simplified Chinese names and descriptions in Traditional, with their folded keys; returns rows changed."""
+    rows = connection.execute("SELECT tag, chinese_name, description FROM tag_localizations").fetchall()
+    changed = []
+    for tag, name, description in rows:
+        new_name, new_description = to_traditional(name), to_traditional(description)
+        if (new_name, new_description) != (name, description):
+            changed.append((new_name, fold(new_name), new_description, tag))
+    connection.executemany(
+        "UPDATE tag_localizations SET chinese_name = ?, chinese_key = ?, description = ? WHERE tag = ?", changed
+    )
+    return len(changed)
