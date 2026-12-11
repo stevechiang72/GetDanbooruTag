@@ -10,3 +10,5 @@
 - Conflict hints offer one button per tag to remove it. They only remove, through the normal removal, so each is undoable; the hints themselves still never change anything (prompt_rules).
 - Chips in the middle carry a ☆ (shown on hover, or always once favorited; F on a focused chip). The star is outside the Tab order so a page of chips does not double its tab stops.
 - Several PNGs can be imported at once, from the file picker or by dropping them on the tray. They are sent one by one through the existing endpoint after pending list changes, reported together, and the whole batch is one undo step. File drops elsewhere on the page are ignored instead of letting the browser open the image.
+- A tag's weight can be typed (Enter or leaving the field applies it, Esc cancels, 1 or nothing resets), stepped by 0.1 with ↑/↓ or the mouse wheel over the field, or changed with −/＋ (`weight.ts`, `WeightInput.tsx`). The wheel listener is not passive so the tray does not scroll at the same time. Each change is its own undo step.
+- Deleting a LoRA preset or a Prompt preset asks first, like deleting a list; presets have no undo.

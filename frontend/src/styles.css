@@ -418,7 +418,20 @@ input, select {
 @media (hover: hover) { .pick-name:hover { background: #ffffff14; text-decoration: line-through; } }
 .pick-tools { display: inline-flex; align-items: center; border-inline-start: 1px solid #ffffff1a; }
 .pick-tools button { background: none; padding: 0 .35rem; font-size: .85rem; color: #c5cede; border-radius: 0; }
-.pick-tools .pick-weight { font-size: .72rem; min-inline-size: 1.8rem; color: var(--muted); }
+.pick-tools .pick-weight {
+  inline-size: 2.6rem;
+  padding: .05rem .2rem;
+  font: inherit;
+  font-size: .72rem;
+  text-align: center;
+  color: var(--text, inherit);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: ns-resize;
+}
+.pick-tools .pick-weight:hover { border-color: var(--line); }
+.pick-tools .pick-weight:focus { cursor: text; border-color: var(--accent, #8b7bff); background: #0d121b; outline: none; }
 /* 有滑鼠時工具列平常收起，滑到（或用鍵盤移到）Tag 上才浮在它正下方。浮著而不是排在 Tag 裡，
    所以出現時 Tag 不會變寬，也就不會把旁邊的 Tag 擠到別行、讓滑鼠下的 Tag 跳走。
    行距留出工具列的高度，它不會蓋到下一行的 Tag（往下移去點別的 Tag 時不會誤按到它）；

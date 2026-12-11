@@ -7,6 +7,8 @@ import { copyName } from "./listName";
 import { addedTerms } from "./trigger";
 import { importSummary, type ImageImport, type ImageOutcome } from "./imageImport";
 import type { Section, TagGroup } from "./types";
+import { WeightInput } from "./WeightInput";
+import { stepWeight, WEIGHT_MAX, WEIGHT_MIN } from "./weight";
 
 type TagListInfo = { id: number; name: string; count: number };
 
@@ -104,9 +106,6 @@ type Props = {
   attempt: (action: () => Promise<void>) => Promise<void>;
 };
 
-const WEIGHT_STEP = 0.1;
-const WEIGHT_MIN = 0.1;
-const WEIGHT_MAX = 2;
 const TRIGGER_DELAY = 800;
 
 const defaultOptions: PromptOptions = {
@@ -328,7 +327,7 @@ export function TagListPanel({
   }
 
   function deleteLora() {
-    if (!loraName) return Promise.resolve();
+    if (!loraName || !window.confirm(`刪除 LoRA 預設「${loraName}」？此動作無法復原。`)) return Promise.resolve();
     return attempt(async () => {
       const data = await request<{ presets: LoraPreset[] }>(`/api/lora-presets/${encodeURIComponent(loraName)}`, {
         method: "DELETE",
@@ -386,13 +385,9 @@ export function TagListPanel({
     writePref("promptOptions", JSON.stringify(next));
   }
 
-  function adjustWeight(tag: string, delta: number) {
-    const current = weights[tag] ?? 1;
-    onWeight(tag, Math.min(WEIGHT_MAX, Math.max(WEIGHT_MIN, Math.round((current + delta) * 10) / 10)));
-  }
-
-  function resetWeight(tag: string) {
-    onWeight(tag, null);
+  function adjustWeight(tag: string, steps: number) {
+    const next = stepWeight(weights[tag], steps);
+    if (next !== (weights[tag] ?? null)) onWeight(tag, next);
   }
 
   /** 複製與預覽共用的 Prompt 輸出參數。 */
@@ -578,6 +573,7 @@ export function TagListPanel({
   }
 
   function deletePreset() {
+    if (presetName && !window.confirm(`刪除 Prompt 預設「${presetName}」？此動作無法復原。`)) return Promise.resolve();
     if (!presetName) return Promise.resolve();
     return attempt(async () => {
       const data = await request<{ presets: Preset[] }>(`/api/prompt-presets/${encodeURIComponent(presetName)}`, {
@@ -696,19 +692,11 @@ export function TagListPanel({
               {/* 連動的 Tag 在 Prompt 裡照觸發詞原樣輸出，這裡的權重不會生效，所以不給調；要加權就寫在觸發詞裡，例如 (blue hair:1.2)。 */}
               {!linked && (
                 <>
-                  <button type="button" title="降低權重" aria-label={`降低 ${tag} 的權重`} onClick={() => adjustWeight(tag, -WEIGHT_STEP)}>
+                  <button type="button" title="降低權重" aria-label={`降低 ${tag} 的權重`} onClick={() => adjustWeight(tag, -1)}>
                     −
                   </button>
-                  <button
-                    type="button"
-                    className="pick-weight"
-                    title="權重；點一下還原為 1"
-                    aria-label={`${tag} 的權重 ${weight ?? 1}，點一下還原`}
-                    onClick={() => weight !== undefined && resetWeight(tag)}
-                  >
-                    {weight ?? 1}
-                  </button>
-                  <button type="button" title="提高權重" aria-label={`提高 ${tag} 的權重`} onClick={() => adjustWeight(tag, WEIGHT_STEP)}>
+                  <WeightInput tag={tag} weight={weight} onWeight={next => onWeight(tag, next)} />
+                  <button type="button" title="提高權重" aria-label={`提高 ${tag} 的權重`} onClick={() => adjustWeight(tag, 1)}>
                     ＋
                   </button>
                 </>
