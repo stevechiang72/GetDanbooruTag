@@ -26,6 +26,9 @@ type Props = {
   setMessage: (message: string) => void;
   database: TagDatabaseStatus | null;
   onDatabase: (status: TagDatabaseStatus) => void;
+  /** 滑鼠停在 Tag 上顯示範例縮圖（ADR 0022）。 */
+  examples: boolean;
+  onExamples: (value: boolean) => void;
 };
 
 function describeRestore(summary: RestoreSummary): string {
@@ -54,7 +57,17 @@ function describeRestore(summary: RestoreSummary): string {
   return lines.join("\n");
 }
 
-export function SettingsModal({ settings, onClose, onSettings, onRestored, setMessage, database, onDatabase }: Props) {
+export function SettingsModal({
+  settings,
+  onClose,
+  onSettings,
+  onRestored,
+  setMessage,
+  database,
+  onDatabase,
+  examples,
+  onExamples,
+}: Props) {
   const [testing, setTesting] = useState(false);
   const standalone = Boolean(database?.standalone);
   // 設定視窗蓋住整個頁面，所以結果顯示在視窗內，而不是頁面上方的狀態列。
@@ -322,6 +335,18 @@ export function SettingsModal({ settings, onClose, onSettings, onRestored, setMe
           )}
           </>
           )}
+        </div>
+      )}
+      {!standalone && (
+        <div className="credential examples-setting">
+          <h3>範例圖</h3>
+          <label className="checkbox">
+            <input type="checkbox" checked={examples} onChange={event => onExamples(event.target.checked)} />
+            滑鼠停在 Tag 上時顯示範例縮圖
+          </label>
+          <p>
+            從 Danbooru 取得這個 Tag 三張全年齡分級、評分高的圖的小縮圖，會把 Tag 名稱傳給 Danbooru。只有停留一會兒才會去抓，抓過的會暫存一天。
+          </p>
         </div>
       )}
       <div className="credential backup">

@@ -131,6 +131,16 @@ class PersonalTagStore(Protocol):
         ...
 
 
+class ExampleImages(Protocol):
+    """Example thumbnails of a tag from Danbooru (ADR 0022); raises DanbooruUnavailable when it cannot reach it."""
+
+    def count(self, tag: str) -> int: ...
+
+    def image(self, tag: str, index: int) -> tuple[bytes, str]:
+        """(bytes, content type) of the index-th example; IndexError when there is none."""
+        ...
+
+
 class PresetStore(Protocol):
     def list_presets(self) -> dict[str, dict[str, Any]]: ...
 

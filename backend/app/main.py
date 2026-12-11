@@ -37,10 +37,11 @@ from .protocols import (  # noqa: F401
     PersonalTagStore,
     PresetStore,
     SettingsStore,
+    ExampleImages,
     TagGateway,
     TagListStore,
 )
-from .routes import prompts, search, settings, tag_database, tag_list, tag_lists
+from .routes import examples, prompts, search, settings, tag_database, tag_list, tag_lists
 from .tag_database import AiGate, GatedAiProvider, LocalTagGateway, SwitchingGateway, TagDatabaseService
 
 
@@ -58,6 +59,7 @@ def create_app(
     backup_store: BackupStore | None = None,
     personal_tag_store: PersonalTagStore | None = None,
     tag_database_service: TagDatabaseService | None = None,
+    example_images: ExampleImages | None = None,
     standalone: bool = False,
 ) -> FastAPI:
     """standalone builds the offline edition's routes (ADR 0015): no AI, no keys, no downloads."""
@@ -97,6 +99,7 @@ def create_app(
     tag_lists.register(app, tag_list_store=tag_list_store, exporter=exporter)
     prompts.register(app, tag_list_store=tag_list_store, preset_store=preset_store, exporter=exporter)
     tag_database.register(app, service=tag_database_service, standalone=standalone)
+    examples.register(app, example_images=None if standalone else example_images)
     settings.register(
         app,
         ai_provider=ai_provider,
@@ -118,6 +121,7 @@ def create_default_app() -> FastAPI:
         SqliteStore,
         WindowsCredentialStore,
     )
+    from .tag_examples import TagExamples
 
     store = SqliteStore()
     credentials = WindowsCredentialStore()
@@ -141,6 +145,7 @@ def create_default_app() -> FastAPI:
         preset_store=store,
         backup_store=store,
         personal_tag_store=store,
+        example_images=TagExamples(),
     )
 
     @asynccontextmanager

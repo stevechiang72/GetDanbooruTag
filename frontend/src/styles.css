@@ -545,6 +545,26 @@ input, select {
 .database-stats dt { color: var(--muted); }
 .database-stats dd { margin: 0; color: #c9d2e2; }
 
+/* 範例縮圖（ADR 0022）：浮在 Tag 旁邊，不擋滑鼠。 */
+.tag-examples {
+  position: fixed;
+  z-index: 20;
+  display: grid;
+  gap: .35rem;
+  max-inline-size: calc(100vw - 16px);
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #121826f2;
+  box-shadow: 0 8px 24px #0009;
+  pointer-events: none;
+}
+.tag-examples-pictures { display: flex; gap: 6px; min-block-size: 2rem; align-items: center; }
+.tag-examples img { block-size: 128px; inline-size: auto; max-inline-size: 128px; object-fit: cover; border-radius: 6px; background: #0d121b; }
+.tag-examples p { margin: 0; color: var(--muted); font-size: .8rem; }
+.tag-examples small { color: var(--muted); font-size: .7rem; }
+.modal .examples-setting .checkbox { display: flex; gap: .5rem; align-items: center; margin: .4rem 0; }
+
 /* ---------- 窄螢幕：上下排列 ---------- */
 @media (max-width: 1180px) {
   .workspace { --left-width: 12rem; grid-template-columns: var(--left-width) minmax(0, 1fr) clamp(280px, var(--tray-width, 18rem), calc(100vw - var(--left-width) - 420px)); }

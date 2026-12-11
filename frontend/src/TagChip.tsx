@@ -47,6 +47,7 @@ export function TagChip({ item, groups, state, onToggle, action, id, active, fav
       type="button"
       id={id}
       className="chip"
+      data-tag={item.name}
       data-active={active || undefined}
       data-state={state ?? undefined}
       data-ai={item.source === "ai_inference" || undefined}

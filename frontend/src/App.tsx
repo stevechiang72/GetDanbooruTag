@@ -5,6 +5,7 @@ import { SettingsModal } from "./SettingsModal";
 import { ChipGrid } from "./TagChip";
 import { TagListPanel } from "./TagListPanel";
 import { TrayResizer } from "./TrayResizer";
+import { TagExamples } from "./TagExamples";
 import { TRAY_WIDTH_PREF, clampTrayWidth, parseTrayWidth } from "./trayWidth";
 import { filterByGroup, groupCounts, groupHue, groupLabel, groupTags } from "./groups";
 import { changed, emptyHistory, record, redo, undo, type History } from "./history";
@@ -85,6 +86,8 @@ export function App() {
   const [mode, setMode] = useState<Section>(() => (readPref("pickMode") === "negative" ? "negative" : "positive"));
   // 右側欄寬度（拖曳左邊緣調整，存在這個瀏覽器）；null 是版面預設寬度。
   const [restored, setRestored] = useState(0);
+  // 滑鼠停在 Tag 上顯示範例縮圖（ADR 0022）；存在這個瀏覽器，預設開啟，離線版沒有。
+  const [showExamples, setShowExamples] = useState(() => readPref("tagExamples") !== "off");
   const [trayWidth, setTrayWidth] = useState<number | null>(() => parseTrayWidth(readPref(TRAY_WIDTH_PREF)));
   const [place, setPlace] = useState<Place | null>(null);
   const [content, setContent] = useState<ChipSection[]>([]);
@@ -1104,6 +1107,7 @@ export function App() {
           attempt={attempt}
         />
       </div>
+      <TagExamples enabled={showExamples && database !== null && !standalone} />
       {showSettings && settings && (
         <SettingsModal
           settings={settings}
@@ -1117,6 +1121,11 @@ export function App() {
           }
           database={database}
           onDatabase={setDatabase}
+          examples={showExamples}
+          onExamples={value => {
+            setShowExamples(value);
+            writePref("tagExamples", value ? "on" : "off");
+          }}
           setMessage={setMessage}
         />
       )}
