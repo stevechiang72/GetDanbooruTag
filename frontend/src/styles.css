@@ -418,6 +418,7 @@ input, select {
 @media (hover: hover) { .pick-name:hover { background: #ffffff14; text-decoration: line-through; } }
 .pick-tools { display: inline-flex; align-items: center; border-inline-start: 1px solid #ffffff1a; }
 .pick-tools button { background: none; padding: 0 .35rem; font-size: .85rem; color: #c5cede; border-radius: 0; }
+.pick-weight-group { display: inline-flex; align-items: center; }
 .pick-tools .pick-weight {
   inline-size: 2.6rem;
   padding: .05rem .2rem;

@@ -44,6 +44,18 @@ export async function focusWeight(page: Page, tag: string) {
   await expect(page.getByLabel(`${tag} 的權重`, { exact: true })).toBeFocused();
 }
 
+/** 點空白處離開任何欄位，再按 Ctrl+Z 復原清單。 */
+export async function undoFromPage(page: Page) {
+  await page.locator("body").click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press("Control+z");
+}
+
+/** 把滑鼠移到某個已選 Tag 的權重欄上（工具列要先滑到 Tag 上才出現），之後可以滾滾輪。 */
+export async function hoverWeight(page: Page, tag: string) {
+  await pick(page, tag).hover();
+  await page.getByLabel(`${tag} 的權重`, { exact: true }).hover();
+}
+
 /** 一張 1×1 的 PNG，tEXt 裡放 A1111 格式的提示詞，用來測匯入。 */
 export function pngWithPrompt(positive: string, negative = ""): Buffer {
   const chunk = (type: string, data: Buffer) => {

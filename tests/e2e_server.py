@@ -15,6 +15,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# Every run's temporary folder starts with this, so later runs can find and remove old ones.
+PREFIX = "danbooru-e2e-"
 sys.path.insert(0, str(ROOT))
 
 import uvicorn  # noqa: E402
@@ -41,9 +43,6 @@ def seed(path: Path) -> None:
     store.set_catalog_state(
         {"generation": "1", "ready": "1", "last_synced_at": str(time.time()), "format": CATALOG_FORMAT}
     )
-
-
-PREFIX = "danbooru-e2e-"
 
 
 def remove_old_runs() -> None:

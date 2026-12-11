@@ -7,8 +7,8 @@ import { copyName } from "./listName";
 import { addedTerms } from "./trigger";
 import { importSummary, type ImageImport, type ImageOutcome } from "./imageImport";
 import type { Section, TagGroup } from "./types";
-import { WeightInput } from "./WeightInput";
-import { stepWeight, WEIGHT_MAX, WEIGHT_MIN } from "./weight";
+import { WeightControl } from "./WeightControl";
+import { WEIGHT_MAX, WEIGHT_MIN } from "./weight";
 
 type TagListInfo = { id: number; name: string; count: number };
 
@@ -385,10 +385,6 @@ export function TagListPanel({
     writePref("promptOptions", JSON.stringify(next));
   }
 
-  function adjustWeight(tag: string, steps: number) {
-    const next = stepWeight(weights[tag], steps);
-    if (next !== (weights[tag] ?? null)) onWeight(tag, next);
-  }
 
   /** 複製與預覽共用的 Prompt 輸出參數。 */
   function promptParams(section: Section): URLSearchParams {
@@ -573,8 +569,7 @@ export function TagListPanel({
   }
 
   function deletePreset() {
-    if (presetName && !window.confirm(`刪除 Prompt 預設「${presetName}」？此動作無法復原。`)) return Promise.resolve();
-    if (!presetName) return Promise.resolve();
+    if (!presetName || !window.confirm(`刪除 Prompt 預設「${presetName}」？此動作無法復原。`)) return Promise.resolve();
     return attempt(async () => {
       const data = await request<{ presets: Preset[] }>(`/api/prompt-presets/${encodeURIComponent(presetName)}`, {
         method: "DELETE",
@@ -692,13 +687,7 @@ export function TagListPanel({
               {/* 連動的 Tag 在 Prompt 裡照觸發詞原樣輸出，這裡的權重不會生效，所以不給調；要加權就寫在觸發詞裡，例如 (blue hair:1.2)。 */}
               {!linked && (
                 <>
-                  <button type="button" title="降低權重" aria-label={`降低 ${tag} 的權重`} onClick={() => adjustWeight(tag, -1)}>
-                    −
-                  </button>
-                  <WeightInput tag={tag} weight={weight} onWeight={next => onWeight(tag, next)} />
-                  <button type="button" title="提高權重" aria-label={`提高 ${tag} 的權重`} onClick={() => adjustWeight(tag, 1)}>
-                    ＋
-                  </button>
+                  <WeightControl tag={tag} weight={weight} onWeight={next => onWeight(tag, next)} />
                 </>
               )}
               {canShowNext && (

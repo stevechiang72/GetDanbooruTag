@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { chip, expectState, focusWeight, pick, pngWithPrompt, resetServer } from "./helpers";
+import { chip, expectState, focusWeight, hoverWeight, pick, pngWithPrompt, resetServer, undoFromPage } from "./helpers";
 
 test.beforeEach(async ({ page, request }) => {
   await resetServer(request);
@@ -16,13 +16,12 @@ test("clicking picks a tag, right-click makes it negative, and undo/redo walk ba
   });
   await expect(pick(page, "long_hair")).toBeVisible();
 
-  await page.locator("body").click({ position: { x: 5, y: 5 } });
-  await page.keyboard.press("Control+z");
+  await undoFromPage(page);
   await expectState(request, state => expect(state.negative_tags).toEqual([]));
   await page.keyboard.press("Control+y");
   await expectState(request, state => expect(state.negative_tags).toEqual(["smile"]));
 
-  // Clicking a picked chip again removes it.
+  // 再點一次已選的 Tag 就移除。
   await chip(page, "long_hair").click();
   await expectState(request, state => expect(state.tags).toEqual([]));
 });
@@ -30,7 +29,7 @@ test("clicking picks a tag, right-click makes it negative, and undo/redo walk ba
 test("the search box finds a tag by Chinese in either script and Enter picks it", async ({ page, request }) => {
   const search = page.getByRole("combobox", { name: "找 Tag" });
   await search.fill("蓝色头发");
-  await expect(page.locator('[role="option"] [data-tag="blue_hair"], [role="option"][data-tag="blue_hair"], #search-results .chip[data-tag="blue_hair"]').first()).toBeVisible();
+  await expect(page.locator('#search-results .chip[data-tag="blue_hair"]')).toBeVisible();
   await search.press("ArrowDown");
   await search.press("Enter");
   await expectState(request, state => expect(state.tags).toContain("blue_hair"));
@@ -55,9 +54,7 @@ test("a weight can be typed, cancelled with Esc, stepped with the arrows and the
   await page.keyboard.press("ArrowDown");
   await expectState(request, state => expect(state.weights).toEqual({ long_hair: 1.35 }));
 
-  const field = page.getByLabel("long_hair 的權重", { exact: true });
-  await pick(page, "long_hair").hover();
-  await field.hover();
+  await hoverWeight(page, "long_hair");
   await page.mouse.wheel(0, -100);
   await expectState(request, state => expect(state.weights).toEqual({ long_hair: 1.45 }));
 
@@ -71,18 +68,54 @@ test("quick weight changes to one tag undo in one step", async ({ page, request 
   await chip(page, "long_hair").click();
   await expectState(request, state => expect(state.tags).toEqual(["long_hair"]));
 
-  await pick(page, "long_hair").hover();
-  await page.getByLabel("long_hair 的權重", { exact: true }).hover();
+  await hoverWeight(page, "long_hair");
   for (let tick = 0; tick < 5; tick += 1) await page.mouse.wheel(0, -100);
   await page.getByRole("button", { name: "提高 long_hair 的權重" }).click();
   await expectState(request, state => expect(state.weights).toEqual({ long_hair: 1.6 }));
 
-  await page.locator("body").click({ position: { x: 5, y: 5 } });
-  await page.keyboard.press("Control+z");
+  await undoFromPage(page);
   await expectState(request, state => {
     expect(state.weights).toEqual({});
     expect(state.tags).toEqual(["long_hair"]);
   });
+});
+
+test("Ctrl+Z works inside the weight field unless something is half typed", async ({ page, request }) => {
+  await chip(page, "long_hair").click();
+  await expectState(request, state => expect(state.tags).toEqual(["long_hair"]));
+
+  await focusWeight(page, "long_hair");
+  await page.keyboard.press("ArrowUp");
+  await expectState(request, state => expect(state.weights).toEqual({ long_hair: 1.1 }));
+  await page.keyboard.press("Control+z");
+  await expectState(request, state => expect(state.weights).toEqual({}));
+  await expect(page.getByLabel("long_hair 的權重", { exact: true })).toHaveValue("1");
+
+  // 打到一半時 Ctrl+Z 只復原欄位裡的字，不動清單。
+  await focusWeight(page, "long_hair");
+  await page.keyboard.type("1.7");
+  await page.keyboard.press("Control+z");
+  await expect(async () => {
+    const { tags } = await (await request.get("/api/tag-list/state")).json();
+    expect(tags).toEqual(["long_hair"]);
+  }).toPass({ timeout: 2_000 });
+});
+
+test("a trackpad's small scroll deltas add up to one step", async ({ page, request }) => {
+  await chip(page, "long_hair").click();
+  await expectState(request, state => expect(state.tags).toEqual(["long_hair"]));
+
+  await hoverWeight(page, "long_hair");
+  for (let event = 0; event < 5; event += 1) await page.mouse.wheel(0, -10);
+  await page.waitForTimeout(100);
+  await expectState(request, state => expect(state.weights).toEqual({}));
+  for (let event = 0; event < 6; event += 1) await page.mouse.wheel(0, -10);
+  await expectState(request, state => expect(state.weights).toEqual({ long_hair: 1.1 }));
+
+  // 滾輪在＋、−上也有效（整組都算），右側欄不會跟著捲動。
+  await page.getByRole("button", { name: "提高 long_hair 的權重" }).hover();
+  await page.mouse.wheel(0, -100);
+  await expectState(request, state => expect(state.weights).toEqual({ long_hair: 1.2 }));
 });
 
 test("trigger words pick their tags, and a LoRA preset applies again after clearing", async ({ page, request }) => {
@@ -108,7 +141,7 @@ test("trigger words pick their tags, and a LoRA preset applies again after clear
     await expectState(request, state => expect(state.trigger).toBe("sks, blue hair"));
   }
 
-  // Deleting asks first; saying no keeps it.
+  // 刪除前會先問；按取消就保留。
   page.once("dialog", dialog => dialog.dismiss());
   await page.locator(".lora-row").getByRole("button", { name: "刪除" }).click();
   await expect(page.getByLabel("LoRA 預設").locator("option", { hasText: "角色A" })).toHaveCount(1);
@@ -153,8 +186,7 @@ test("several PNGs import at once and one undo reverts the whole batch", async (
     expect(state.negative_tags).toContain("short_hair");
   });
 
-  await page.locator("body").click({ position: { x: 5, y: 5 } });
-  await page.keyboard.press("Control+z");
+  await undoFromPage(page);
   await expectState(request, state => {
     expect(state.tags).toEqual(["long_hair"]);
     expect(state.negative_tags).toEqual([]);

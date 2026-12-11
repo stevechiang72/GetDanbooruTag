@@ -649,7 +649,9 @@ export function App() {
         target instanceof HTMLTextAreaElement ||
         target?.isContentEditable ||
         (target instanceof HTMLInputElement && !["checkbox", "radio", "file", "button", "submit", "range", "color"].includes(target.type));
-      if (typing) return;
+      // 權重欄沒有打到一半的內容時（data-list-shortcuts）把 Ctrl+Z／Ctrl+Y 讓給清單（WeightControl.tsx）。
+      const listShortcuts = target?.dataset.listShortcuts !== undefined && (event.ctrlKey || event.metaKey);
+      if (typing && !listShortcuts) return;
       if (event.key === "/" && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
         searchInput.current?.focus();
