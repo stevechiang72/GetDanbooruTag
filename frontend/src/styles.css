@@ -225,6 +225,8 @@ input, select {
   color: #ffd479;
 }
 .chip[data-ai] { border-style: dashed; }
+/* 搜尋框用 ↑↓ 選到的結果：亮框加外圈，和滑鼠滑過、已選的樣子都不同。 */
+.chip[data-active] { outline: 2px solid var(--accent-2); outline-offset: 2px; }
 /* 已選：亮色底加 ✓；負面：暗紅底、虛線框加「負面」字樣。 */
 .chip[data-state="positive"] {
   background: hsl(var(--hue, 255) 62% 42%);

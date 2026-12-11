@@ -32,14 +32,19 @@ type ChipProps = {
   onToggle: (item: Candidate, section?: Section) => void;
   /** 滑鼠提示最後一行的操作說明；預設是加入／移除。 */
   action?: (state: Section | null) => string;
+  id?: string;
+  /** 用鍵盤（搜尋框的 ↑↓）選到的那一顆。 */
+  active?: boolean;
 };
 
 /** 一個 Tag 就是一顆按鈕：點一下加入或移除，右鍵直接放進負面。 */
-export function TagChip({ item, groups, state, onToggle, action }: ChipProps) {
+export function TagChip({ item, groups, state, onToggle, action, id, active }: ChipProps) {
   return (
     <button
       type="button"
+      id={id}
       className="chip"
+      data-active={active || undefined}
       data-state={state ?? undefined}
       data-ai={item.source === "ai_inference" || undefined}
       aria-pressed={state !== null}
@@ -66,14 +71,19 @@ type GridProps = {
   stateOf: (tag: string) => Section | null;
   onToggle: (item: Candidate, section?: Section) => void;
   action?: (state: Section | null) => string;
+  /** 給搜尋框的 aria-controls／aria-activedescendant 用：容器 id，每顆是 `${id}-${index}`。 */
+  id?: string;
+  activeName?: string | null;
 };
 
-export function ChipGrid({ items, groups, stateOf, onToggle, action }: GridProps) {
+export function ChipGrid({ items, groups, stateOf, onToggle, action, id, activeName }: GridProps) {
   return (
-    <div className="chips">
-      {items.map(item => (
+    <div className="chips" id={id}>
+      {items.map((item, index) => (
         <TagChip
           key={item.name}
+          id={id ? `${id}-${index}` : undefined}
+          active={activeName === item.name}
           item={item}
           groups={groups}
           state={stateOf(item.name)}

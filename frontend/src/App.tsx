@@ -6,6 +6,7 @@ import { ChipGrid } from "./TagChip";
 import { TagListPanel } from "./TagListPanel";
 import { filterByGroup, groupCounts, groupHue, groupLabel, groupTags } from "./groups";
 import { changed, emptyHistory, record, redo, undo, type History } from "./history";
+import { stepActive } from "./keyNav";
 import { moveBefore } from "./listOrder";
 import { databaseSummary, isDatabaseBusy } from "./tagDatabase";
 import { PROVIDER_NAMES } from "./types";
@@ -84,6 +85,9 @@ export function App() {
   const [query, setQuery] = useState("");
   const [queryMode, setQueryMode] = useState<"search" | "describe">("search");
   const [results, setResults] = useState<Results | null>(null);
+  // 在搜尋框用 ↑↓ 選到的結果（以名稱記住）；Enter 加入它，沒有選到時 Enter 做完整搜尋。
+  const [activeResult, setActiveResult] = useState<string | null>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const [resultFilter, setResultFilter] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
   const [suggestOff, setSuggestOff] = useState(false);
@@ -535,10 +539,42 @@ export function App() {
     setMessage(`已重做：${step.label}。`);
   }
 
-  // Ctrl+Z 復原、Ctrl+Y 或 Ctrl+Shift+Z 重做。正在輸入文字時留給輸入框自己的復原；設定視窗開著時不動清單。
+  // 換了一組結果（新的查詢、種類或分類篩選）就從頭選；只是補上中文時不動。
+  useEffect(() => setActiveResult(null), [results?.kind, results?.query, resultFilter]);
+
+  // 選到的 Tag 捲到看得見的地方。
+  useEffect(() => {
+    if (!activeResult) return;
+    const index = visibleResults.findIndex(item => item.name === activeResult);
+    if (index >= 0) document.getElementById(`search-results-${index}`)?.scrollIntoView({ block: "nearest" });
+  }, [activeResult]);
+
+  /** 搜尋框的鍵盤操作：↑↓ 在結果中選、Enter 加入（Shift+Enter 加入負面）、Esc 先取消選取再清空。 */
+  function onSearchKey(event: React.KeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing) return; // 中文輸入法選字時的 Enter、方向鍵留給輸入法
+    const names = results ? visibleResults.map(item => item.name) : [];
+    if ((event.key === "ArrowDown" || event.key === "ArrowUp") && names.length) {
+      event.preventDefault();
+      setActiveResult(current => stepActive(names, current, event.key === "ArrowDown" ? 1 : -1));
+    } else if (event.key === "Enter" && activeResult && names.includes(activeResult)) {
+      event.preventDefault();
+      const item = visibleResults.find(candidate => candidate.name === activeResult)!;
+      toggle(item, event.shiftKey ? "negative" : undefined);
+      // 選起整段文字：直接打字就是下一次搜尋，想再從這組結果挑就繼續按 ↑↓。
+      event.currentTarget.select();
+    } else if (event.key === "Escape") {
+      if (activeResult) {
+        event.preventDefault();
+        setActiveResult(null);
+      } else clearQuery();
+    }
+  }
+
+  // 「/」：不在打字時，隨時跳到搜尋框。Ctrl+Z 復原、Ctrl+Y 或 Ctrl+Shift+Z 重做。
+  // 正在輸入文字時兩者都留給輸入框；設定視窗開著時不動清單。
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || showSettings) return;
+      if (showSettings) return;
       // 只讓給真的在打字的欄位；點過的核取方塊、單選鈕、下拉選單沒有自己的復原，Ctrl+Z 照樣復原清單。
       const target = event.target as HTMLElement | null;
       const typing =
@@ -546,6 +582,13 @@ export function App() {
         target?.isContentEditable ||
         (target instanceof HTMLInputElement && !["checkbox", "radio", "file", "button", "submit", "range", "color"].includes(target.type));
       if (typing) return;
+      if (event.key === "/" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        searchInput.current?.focus();
+        searchInput.current?.select();
+        return;
+      }
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
       const key = event.key.toLowerCase();
       if (key === "z" && !event.shiftKey) {
         event.preventDefault();
@@ -710,19 +753,28 @@ export function App() {
           </div>
           )}
           <input
+            ref={searchInput}
             type="search"
+            role="combobox"
+            aria-expanded={Boolean(results?.items.length)}
+            aria-controls="search-results"
+            aria-autocomplete="list"
+            aria-activedescendant={
+              activeResult && visibleResults.some(item => item.name === activeResult)
+                ? `search-results-${visibleResults.findIndex(item => item.name === activeResult)}`
+                : undefined
+            }
+            aria-keyshortcuts="/"
             value={query}
             maxLength={queryMode === "describe" ? 500 : 100}
             aria-label={queryMode === "describe" ? "描述畫面" : "找 Tag"}
             placeholder={
               queryMode === "describe"
                 ? "用一句話描述畫面，按 Enter 讓 AI 拆成 Tag：教室裡微笑的藍髮女學生"
-                : "輸入中文或英文，邊打邊找：雙馬尾、制服、smile…（Enter 完整搜尋）"
+                : "輸入中文或英文，邊打邊找：雙馬尾、制服、smile…（按 / 隨時回到這裡）"
             }
             onChange={event => setQuery(event.target.value)}
-            onKeyDown={event => {
-              if (event.key === "Escape") clearQuery();
-            }}
+            onKeyDown={onSearchKey}
           />
           <button type="submit" className="primary" disabled={searching || !query.trim()}>
             {searching ? "搜尋中…" : queryMode === "describe" ? "產生" : "搜尋"}
@@ -762,8 +814,10 @@ export function App() {
                   ? "整理收藏：點一下取消收藏（變暗），再點一下加回來。重新打開這一頁後，取消的 Tag 就不再出現。"
                   : results?.kind === "suggest"
                   ? standalone
-                    ? "邊打字邊找的結果。按 Enter 可以再搜尋一次全部 Tag。"
-                    : "本機資料庫的結果。沒找到想要的？按 Enter 做完整搜尋（找不到時會用 AI 推測）。"
+                    ? "邊打字邊找的結果。↑↓ 選擇、Enter 加入（Shift+Enter 加入負面）；沒有選擇時按 Enter 再搜尋一次全部 Tag。"
+                    : "本機資料庫的結果。↑↓ 選擇、Enter 加入（Shift+Enter 加入負面）；沒有選擇時按 Enter 做完整搜尋（找不到時會用 AI 推測）。"
+                  : results
+                    ? "↑↓ 選擇、Enter 加入（Shift+Enter 加入負面）；也可以直接點選。"
                   : mode === "positive"
                     ? "點一下加入，再點一下移除；右鍵直接加入負面。滑鼠停在 Tag 上可看說明。"
                     : "目前點選會加入「負面」（不想出現的內容）；右側可切回正向。"}
@@ -840,7 +894,14 @@ export function App() {
                 </div>
               )}
               {results.items.length ? (
-                <ChipGrid items={visibleResults} groups={groups} stateOf={stateOf} onToggle={toggle} />
+                <ChipGrid
+                  items={visibleResults}
+                  groups={groups}
+                  stateOf={stateOf}
+                  onToggle={toggle}
+                  id="search-results"
+                  activeName={activeResult}
+                />
               ) : (
                 <p className="empty">
                   {results.kind === "suggest" ? "本機資料庫裡沒有符合的 Tag；按 Enter 做完整搜尋。" : "沒有結果。"}
