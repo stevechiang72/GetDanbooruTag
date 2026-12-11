@@ -67,6 +67,24 @@ test("a weight can be typed, cancelled with Esc, stepped with the arrows and the
   await expectState(request, state => expect(state.weights).toEqual({}));
 });
 
+test("quick weight changes to one tag undo in one step", async ({ page, request }) => {
+  await chip(page, "long_hair").click();
+  await expectState(request, state => expect(state.tags).toEqual(["long_hair"]));
+
+  await pick(page, "long_hair").hover();
+  await page.getByLabel("long_hair 的權重", { exact: true }).hover();
+  for (let tick = 0; tick < 5; tick += 1) await page.mouse.wheel(0, -100);
+  await page.getByRole("button", { name: "提高 long_hair 的權重" }).click();
+  await expectState(request, state => expect(state.weights).toEqual({ long_hair: 1.6 }));
+
+  await page.locator("body").click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press("Control+z");
+  await expectState(request, state => {
+    expect(state.weights).toEqual({});
+    expect(state.tags).toEqual(["long_hair"]);
+  });
+});
+
 test("trigger words pick their tags, and a LoRA preset applies again after clearing", async ({ page, request }) => {
   const trigger = page.locator("#trigger-words");
   await trigger.fill("sks, blue hair");
