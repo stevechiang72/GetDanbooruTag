@@ -76,6 +76,8 @@ type Props = {
   onMode: (mode: Section) => void;
   /** 已知的中文名稱（搜尋或瀏覽時看過的 Tag）。 */
   labelOf: (tag: string) => string | undefined;
+  /** 已知的分類（在中間點選時就知道），分析結果回來前先用它分組，Tag 才不會先落在「分類中…」再跳走。 */
+  groupOf: (tag: string) => string | undefined;
   onRemove: (tag: string) => void;
   /** 清空正向與負面 Tag 重新開始（可以從訊息列復原）。 */
   onClear: () => void;
@@ -168,6 +170,7 @@ export function TagListPanel({
   mode,
   onMode,
   labelOf,
+  groupOf,
   onRemove,
   onClear,
   onMove,
@@ -560,10 +563,11 @@ export function TagListPanel({
     </div>
   );
 
-  /** 開啟「依分類排列」且已有分析結果時分組顯示，順序與分類排序複製的 Prompt 相同；否則照清單原順序。 */
+  /** 開啟「依分類排列」且知道分類（分析結果或點選時已知）時分組顯示，順序與分類排序複製的 Prompt 相同；否則照清單原順序。 */
   const sectionRows = (items: string[], section: Section) => {
-    if (!options.group || !analysis) return picks(items, items, section);
-    return groupTags(items, tag => analysisByName.get(tag)?.group, groups).map(({ key, tags: grouped }) => (
+    const groupOfTag = (tag: string) => analysisByName.get(tag)?.group ?? groupOf(tag);
+    if (!options.group || !items.some(tag => groupOfTag(tag) !== undefined)) return picks(items, items, section);
+    return groupTags(items, groupOfTag, groups).map(({ key, tags: grouped }) => (
       <div className="tag-group" key={key ?? "pending"}>
         <h4 style={key ? ({ "--hue": groupHue(key, groups) } as React.CSSProperties) : undefined}>
           {key ? groupLabel(key, groups) : "分類中…"} <span>{grouped.length}</span>

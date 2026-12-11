@@ -341,9 +341,30 @@ input, select {
 .pick-tools { display: inline-flex; align-items: center; border-inline-start: 1px solid #ffffff1a; }
 .pick-tools button { background: none; padding: 0 .35rem; font-size: .85rem; color: #c5cede; border-radius: 0; }
 .pick-tools .pick-weight { font-size: .72rem; min-inline-size: 1.8rem; color: var(--muted); }
+/* 有滑鼠時工具列平常收起，滑到（或用鍵盤移到）Tag 上才浮在它正下方。浮著而不是排在 Tag 裡，
+   所以出現時 Tag 不會變寬，也就不會把旁邊的 Tag 擠到別行、讓滑鼠下的 Tag 跳走。
+   行距留出工具列的高度，它不會蓋到下一行的 Tag（往下移去點別的 Tag 時不會誤按到它）；
+   Tag 至少和工具列一樣寬，工具列也不會超出右側欄。 */
 @media (hover: hover) {
-  .pick-tools { display: none; }
+  .picks { row-gap: 1.35rem; }
+  .pick { position: relative; min-inline-size: 6rem; }
+  .pick-name { flex: 1; }
+  .pick-tools {
+    display: none;
+    position: absolute;
+    inset-block-start: calc(100% - 1px);
+    inset-inline-start: -1px;
+    z-index: 2;
+    border: 1px solid hsl(var(--hue, 220) 35% 40%);
+    border-radius: 0 0 8px 8px;
+    background: hsl(var(--hue, 220) 32% 17%);
+    box-shadow: 0 6px 14px #0008;
+  }
+  .tag-items.negative .pick-tools { border-color: var(--danger); background: #2d141c; }
+  .pick:hover, .pick:focus-within { z-index: 3; }
   .pick:hover .pick-tools, .pick:focus-within .pick-tools { display: inline-flex; }
+  .pick[data-dragging] .pick-tools { display: none; }
+  .pick-tools button { padding-block: 0; font-size: .78rem; line-height: 1.3; }
   .pick-tools button:hover { background: #ffffff1a; }
 }
 .conflicts { margin: 0; padding: .5rem .7rem; list-style: none; border: 1px solid #b99a57; border-radius: 8px; background: #241f14; font-size: .8rem; }

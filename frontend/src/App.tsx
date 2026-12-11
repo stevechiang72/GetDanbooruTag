@@ -721,6 +721,7 @@ export function App() {
           mode={mode}
           onMode={chooseMode}
           labelOf={labelOf}
+          groupOf={tag => info[tag]?.group}
           onRemove={tag => changeList(tag, "remove")}
           onClear={clearList}
           onMove={moveTag}
