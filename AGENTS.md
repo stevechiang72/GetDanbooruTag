@@ -18,7 +18,7 @@ Run commands from the repository root unless noted otherwise.
 - `start.cmd` bootstraps `.venv` and `frontend/node_modules` when absent, builds the UI when `dist` is absent or older than `frontend/src`, then serves the app at `http://127.0.0.1:8766`.
 - `py -3 -m venv .venv` and `.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt` create a development environment with runtime and test dependencies.
 - `.\.venv\Scripts\python.exe -m pytest` runs the complete backend suite. `tests/conftest.py` redirects `LOCALAPPDATA` to a temporary directory, so the tests never touch your real database. `.\.venv\Scripts\ruff.exe check .` flags unused and undefined names and `.\.venv\Scripts\mypy.exe` type-checks `backend/`.
-- `cd frontend; npm ci; npm run build` performs strict TypeScript checking and creates the production bundle; `npm test` runs the vitest unit tests.
+- `cd frontend; npm ci; npm run build` performs strict TypeScript checking and creates the production bundle; `npm test` runs the vitest unit tests. `npm run test:e2e` builds and runs the browser tests in `frontend/e2e/*.e2e.ts` (Playwright, using the installed Google Chrome) against `tests/e2e_server.py`, a throwaway offline app on a temporary database; run it after changing the tray or other UI flows.
 - `cd frontend; npm run dev` starts Vite for frontend-only development. Run the FastAPI service separately when exercising API calls.
 
 - `build_standalone.cmd` builds the standalone edition into `dist-standalone\` (exe folder and zip); it needs a complete local Tag Database and installs `requirements-standalone.txt` (PyInstaller, pywebview).

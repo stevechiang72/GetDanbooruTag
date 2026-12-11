@@ -1,0 +1,144 @@
+import { expect, test } from "@playwright/test";
+import { chip, expectState, focusWeight, pick, pngWithPrompt, resetServer } from "./helpers";
+
+test.beforeEach(async ({ page, request }) => {
+  await resetServer(request);
+  await page.goto("/");
+  await expect(chip(page, "long_hair")).toBeVisible();
+});
+
+test("clicking picks a tag, right-click makes it negative, and undo/redo walk back and forth", async ({ page, request }) => {
+  await chip(page, "long_hair").click();
+  await chip(page, "smile").click({ button: "right" });
+  await expectState(request, state => {
+    expect(state.tags).toEqual(["long_hair"]);
+    expect(state.negative_tags).toEqual(["smile"]);
+  });
+  await expect(pick(page, "long_hair")).toBeVisible();
+
+  await page.locator("body").click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press("Control+z");
+  await expectState(request, state => expect(state.negative_tags).toEqual([]));
+  await page.keyboard.press("Control+y");
+  await expectState(request, state => expect(state.negative_tags).toEqual(["smile"]));
+
+  // Clicking a picked chip again removes it.
+  await chip(page, "long_hair").click();
+  await expectState(request, state => expect(state.tags).toEqual([]));
+});
+
+test("the search box finds a tag by Chinese in either script and Enter picks it", async ({ page, request }) => {
+  const search = page.getByRole("combobox", { name: "找 Tag" });
+  await search.fill("蓝色头发");
+  await expect(page.locator('[role="option"] [data-tag="blue_hair"], [role="option"][data-tag="blue_hair"], #search-results .chip[data-tag="blue_hair"]').first()).toBeVisible();
+  await search.press("ArrowDown");
+  await search.press("Enter");
+  await expectState(request, state => expect(state.tags).toContain("blue_hair"));
+});
+
+test("a weight can be typed, cancelled with Esc, stepped with the arrows and the wheel", async ({ page, request }) => {
+  await chip(page, "long_hair").click();
+  await expectState(request, state => expect(state.tags).toEqual(["long_hair"]));
+
+  await focusWeight(page, "long_hair");
+  await page.keyboard.type("1.45");
+  await page.keyboard.press("Enter");
+  await expectState(request, state => expect(state.weights).toEqual({ long_hair: 1.45 }));
+
+  await focusWeight(page, "long_hair");
+  await page.keyboard.type("1.9");
+  await page.keyboard.press("Escape");
+  await expect(page.getByLabel("long_hair 的權重", { exact: true })).toHaveValue("1.45");
+  await expectState(request, state => expect(state.weights).toEqual({ long_hair: 1.45 }));
+
+  await focusWeight(page, "long_hair");
+  await page.keyboard.press("ArrowDown");
+  await expectState(request, state => expect(state.weights).toEqual({ long_hair: 1.35 }));
+
+  const field = page.getByLabel("long_hair 的權重", { exact: true });
+  await pick(page, "long_hair").hover();
+  await field.hover();
+  await page.mouse.wheel(0, -100);
+  await expectState(request, state => expect(state.weights).toEqual({ long_hair: 1.45 }));
+
+  await focusWeight(page, "long_hair");
+  await page.keyboard.type("1");
+  await page.keyboard.press("Enter");
+  await expectState(request, state => expect(state.weights).toEqual({}));
+});
+
+test("trigger words pick their tags, and a LoRA preset applies again after clearing", async ({ page, request }) => {
+  const trigger = page.locator("#trigger-words");
+  await trigger.fill("sks, blue hair");
+  await trigger.press("Enter");
+  await expectState(request, state => {
+    expect(state.trigger).toBe("sks, blue hair");
+    expect(state.tags).toContain("blue_hair");
+    expect(state.trigger_links).toEqual({ blue_hair: true });
+  });
+
+  await page.getByRole("button", { name: "存成預設" }).click();
+  await page.getByLabel("預設名稱").fill("角色A");
+  await page.getByRole("button", { name: "確定" }).click();
+  await expect(page.getByLabel("LoRA 預設")).toHaveValue("角色A");
+
+  for (let round = 0; round < 2; round += 1) {
+    await trigger.fill("");
+    await trigger.press("Enter");
+    await expectState(request, state => expect(state.trigger).toBe(""));
+    await page.getByRole("button", { name: "套用", exact: true }).click();
+    await expectState(request, state => expect(state.trigger).toBe("sks, blue hair"));
+  }
+
+  // Deleting asks first; saying no keeps it.
+  page.once("dialog", dialog => dialog.dismiss());
+  await page.locator(".lora-row").getByRole("button", { name: "刪除" }).click();
+  await expect(page.getByLabel("LoRA 預設").locator("option", { hasText: "角色A" })).toHaveCount(1);
+  page.once("dialog", dialog => dialog.accept());
+  await page.locator(".lora-row").getByRole("button", { name: "刪除" }).click();
+  await expect(page.getByLabel("LoRA 預設").locator("option", { hasText: "角色A" })).toHaveCount(0);
+});
+
+test("另存一份 copies the list with its weights into a new active list", async ({ page, request }) => {
+  await chip(page, "long_hair").click();
+  await chip(page, "smile").click();
+  await focusWeight(page, "smile");
+  await page.keyboard.type("1.2");
+  await page.keyboard.press("Enter");
+  await expectState(request, state => expect(state.weights).toEqual({ smile: 1.2 }));
+
+  await page.getByText("管理清單（新增、改名、另存一份、合併複製）").click();
+  await page.getByRole("button", { name: "另存一份" }).click();
+  await page.getByRole("button", { name: "確定" }).click();
+
+  await expect(async () => {
+    const lists = (await (await request.get("/api/tag-lists")).json()) as { lists: { id: number; name: string }[]; active_id: number };
+    expect(lists.lists).toHaveLength(2);
+    expect(lists.active_id).toBe(lists.lists[1].id);
+  }).toPass({ timeout: 5_000 });
+  await expectState(request, state => {
+    expect(state.tags).toEqual(["long_hair", "smile"]);
+    expect(state.weights).toEqual({ smile: 1.2 });
+  });
+});
+
+test("several PNGs import at once and one undo reverts the whole batch", async ({ page, request }) => {
+  await chip(page, "long_hair").click();
+  await expectState(request, state => expect(state.tags).toEqual(["long_hair"]));
+
+  await page.locator('input[type="file"][accept="image/png"]').setInputFiles([
+    { name: "a.png", mimeType: "image/png", buffer: pngWithPrompt("1girl, (smile:1.2)", "short_hair") },
+    { name: "b.png", mimeType: "image/png", buffer: pngWithPrompt("solo, blue_hair") },
+  ]);
+  await expectState(request, state => {
+    expect(state.tags).toEqual(expect.arrayContaining(["long_hair", "1girl", "smile", "solo", "blue_hair"]));
+    expect(state.negative_tags).toContain("short_hair");
+  });
+
+  await page.locator("body").click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press("Control+z");
+  await expectState(request, state => {
+    expect(state.tags).toEqual(["long_hair"]);
+    expect(state.negative_tags).toEqual([]);
+  });
+});

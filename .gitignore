@@ -6,6 +6,8 @@ node_modules/
 frontend/dist/
 frontend/.vite/
 frontend/*.tsbuildinfo
+frontend/test-results/
+frontend/playwright-report/
 *.sqlite3
 *.db
 

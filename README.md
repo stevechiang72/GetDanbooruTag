@@ -85,6 +85,7 @@ py -3 -m venv .venv
 .\.venv\Scripts\ruff.exe check .
 .\.venv\Scripts\mypy.exe
 cd frontend; npm ci; npm test; npm run build
+npm run test:e2e                          # 介面測試（用已安裝的 Google Chrome）
 ```
 
 - 後端是 FastAPI（`backend/app`），前端是 React + TypeScript + Vite（`frontend/src`），資料存在一個 SQLite 檔。
