@@ -22,6 +22,9 @@ def test_sqlite_reports_a_duplicate_list_name_as_a_domain_error(tmp_path):
     other = store.create_list("場景")
     with pytest.raises(DuplicateListName):
         store.rename_list(other, "角色")
+    with pytest.raises(DuplicateListName):
+        store.duplicate_list(other, "角色")
+    assert [item["name"] for item in store.list_lists()] == ["預設", "角色", "場景"]  # nothing half-made
 
 
 def test_a_name_collision_that_slips_past_the_check_is_a_conflict_not_a_server_error():
@@ -32,9 +35,13 @@ def test_a_name_collision_that_slips_past_the_check_is_a_conflict_not_a_server_e
         def rename_list(self, list_id: int, name: str) -> None:
             raise DuplicateListName(name)
 
+        def duplicate_list(self, list_id: int, name: str) -> int:
+            raise DuplicateListName(name)
+
     client = build_client(tag_list_store=RacyStore())
 
     assert client.post("/api/tag-lists", json={"name": "角色"}).status_code == 409
+    assert client.post("/api/tag-lists/1/duplicate", json={"name": "角色"}).status_code == 409
     assert client.put("/api/tag-lists/1", json={"name": "角色"}).status_code == 409
 
 

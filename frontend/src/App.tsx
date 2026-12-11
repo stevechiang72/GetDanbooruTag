@@ -4,6 +4,8 @@ import { BrowserNav, type Place } from "./BrowserNav";
 import { SettingsModal } from "./SettingsModal";
 import { ChipGrid } from "./TagChip";
 import { TagListPanel } from "./TagListPanel";
+import { TrayResizer } from "./TrayResizer";
+import { TRAY_WIDTH_PREF, clampTrayWidth, parseTrayWidth } from "./trayWidth";
 import { filterByGroup, groupCounts, groupHue, groupLabel, groupTags } from "./groups";
 import { changed, emptyHistory, record, redo, undo, type History } from "./history";
 import { stepActive } from "./keyNav";
@@ -81,6 +83,9 @@ export function App() {
   const [history, setHistory] = useState<History>(emptyHistory);
   const historyRef = useRef<History>(emptyHistory);
   const [mode, setMode] = useState<Section>(() => (readPref("pickMode") === "negative" ? "negative" : "positive"));
+  // 右側欄寬度（拖曳左邊緣調整，存在這個瀏覽器）；null 是版面預設寬度。
+  const [restored, setRestored] = useState(0);
+  const [trayWidth, setTrayWidth] = useState<number | null>(() => parseTrayWidth(readPref(TRAY_WIDTH_PREF)));
   const [place, setPlace] = useState<Place | null>(null);
   const [content, setContent] = useState<ChipSection[]>([]);
   const [loadingPlace, setLoadingPlace] = useState(false);
@@ -849,7 +854,10 @@ export function App() {
           設定
         </button>
       </header>
-      <div className="workspace">
+      <div
+        className="workspace"
+        style={trayWidth ? ({ "--tray-width": `${trayWidth}px` } as React.CSSProperties) : undefined}
+      >
         <BrowserNav
           shelves={shelves}
           groups={groups}
@@ -961,6 +969,8 @@ export function App() {
                   onToggle={toggle}
                   id="search-results"
                   activeName={activeResult}
+                  favorites={favoriteSet}
+                  onFavorite={setFavorite}
                 />
               ) : (
                 <p className="empty">
@@ -974,7 +984,7 @@ export function App() {
                 ? "還沒有用過的 Tag。點選任何 Tag 後，它就會出現在這裡（最多保留最近 " +
                   (myTags.recent_limit || 40) +
                   " 個）。"
-                : "還沒有收藏。把滑鼠移到右側已選的 Tag 上，按 ☆ 就能收藏；之後在這裡點一下就能加入。"}
+                : "還沒有收藏。把滑鼠移到任何 Tag 上，按角落的 ☆ 就能收藏；之後在這裡點一下就能加入。"}
             </p>
           ) : (
             content.map((section, index) => (
@@ -989,7 +999,14 @@ export function App() {
                     action={state => (state ? "已收藏：點一下取消收藏" : "已取消收藏：點一下加回來")}
                   />
                 ) : (
-                  <ChipGrid items={section.candidates} groups={groups} stateOf={stateOf} onToggle={toggle} />
+                  <ChipGrid
+                    items={section.candidates}
+                    groups={groups}
+                    stateOf={stateOf}
+                    onToggle={toggle}
+                    favorites={favoriteSet}
+                    onFavorite={setFavorite}
+                  />
                 )}
               </section>
             ))
@@ -1029,14 +1046,35 @@ export function App() {
               {next.loading ? (
                 <p className="hint">尋找中…</p>
               ) : next.items.length ? (
-                <ChipGrid items={next.items} groups={groups} stateOf={stateOf} onToggle={toggle} />
+                <ChipGrid
+                  items={next.items}
+                  groups={groups}
+                  stateOf={stateOf}
+                  onToggle={toggle}
+                  favorites={favoriteSet}
+                  onFavorite={setFavorite}
+                />
               ) : (
                 <p className="hint">沒有找到；換一個 Tag 試試。</p>
               )}
             </section>
           )}
         </main>
+        <TrayResizer
+          width={trayWidth}
+          onResize={(wanted, done) => {
+            const left = document.querySelector(".shelves")?.getBoundingClientRect().width ?? 0;
+            const width = clampTrayWidth(wanted, document.documentElement.clientWidth, left);
+            setTrayWidth(width);
+            if (done) writePref(TRAY_WIDTH_PREF, String(width));
+          }}
+          onReset={() => {
+            setTrayWidth(null);
+            writePref(TRAY_WIDTH_PREF, "");
+          }}
+        />
         <TagListPanel
+          key={restored}
           groups={groups}
           tags={list.tags}
           negativeTags={list.negative_tags}
@@ -1072,7 +1110,10 @@ export function App() {
           onClose={() => setShowSettings(false)}
           onSettings={setSettings}
           onRestored={() =>
-            Promise.all([reloadActiveList(), request<MyTags>("/api/my-tags").then(setMyTags)]).then(() => undefined)
+            Promise.all([reloadActiveList(), request<MyTags>("/api/my-tags").then(setMyTags)]).then(() => {
+              // 右側欄重新讀取清單列表、Prompt 預設與 LoRA 預設（還原可能新增了這些）。
+              setRestored(count => count + 1);
+            })
           }
           database={database}
           onDatabase={setDatabase}

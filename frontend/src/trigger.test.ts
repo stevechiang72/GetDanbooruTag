@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mergeTrigger } from "./trigger";
+import { addedTerms, mergeTrigger } from "./trigger";
 import type { ActiveList } from "./types";
 
 const list = (tags: string[], extra: Partial<ActiveList> = {}): ActiveList => ({
@@ -41,5 +41,14 @@ describe("mergeTrigger", () => {
     const saved = list([], { trigger: "blue hair, sks", trigger_links: { blue_hair: true } });
 
     expect(mergeTrigger(current, { blue_hair: true }, saved).tags).toEqual([]);
+  });
+});
+
+describe("addedTerms", () => {
+  it("adds only the terms that are not there yet, whole terms only", () => {
+    expect(addedTerms("", "sks, <lora:a:0.8>")).toEqual(["sks", "<lora:a:0.8>"]);
+    expect(addedTerms("sks2, smile", "sks, <lora:a:0.8>")).toEqual(["sks", "<lora:a:0.8>"]);
+    expect(addedTerms("sks, <lora:a:0.8>, smile", " sks ,<lora:a:0.8>")).toEqual([]);
+    expect(addedTerms("sks", "sks, blue hair")).toEqual(["blue hair"]);
   });
 });

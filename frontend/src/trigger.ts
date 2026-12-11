@@ -22,3 +22,10 @@ export function mergeTrigger(current: ActiveList, previousLinks: Record<string, 
     trigger_links: links,
   };
 }
+
+/** 套用 LoRA 預設時要加上的詞：preset 裡以逗號分隔、current 還沒有的詞（照 preset 的順序）。 */
+export function addedTerms(current: string, preset: string): string[] {
+  const split = (text: string) => text.split(",").map(term => term.trim()).filter(Boolean);
+  const present = new Set(split(current));
+  return [...new Set(split(preset))].filter(term => !present.has(term));
+}

@@ -59,6 +59,17 @@ def register(app: FastAPI, *, tag_list_store: TagListStore, exporter: ListExport
             raise HTTPException(status_code=409, detail="已經有同名的 Tag 清單。") from None
         return tag_lists_response()
 
+    @app.post("/api/tag-lists/{list_id}/duplicate", response_model=TagListsResponse)
+    def duplicate_tag_list(list_id: int, request: TagListNameRequest) -> TagListsResponse:
+        """A copy of the list under a new name, which becomes the active list."""
+        require_list(list_id)
+        require_free_name(request.name)
+        try:
+            tag_list_store.duplicate_list(list_id, request.name)
+        except DuplicateListName:
+            raise HTTPException(status_code=409, detail="已經有同名的 Tag 清單。") from None
+        return tag_lists_response()
+
     @app.delete("/api/tag-lists/{list_id}", response_model=TagListsResponse)
     def delete_tag_list(list_id: int) -> TagListsResponse:
         require_list(list_id)

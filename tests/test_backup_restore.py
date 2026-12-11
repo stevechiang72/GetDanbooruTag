@@ -32,6 +32,7 @@ def fill(store: SqliteStore) -> None:
     store.set_weights({"blue_hair": 1.3})
     store.set_mapping("藍髮", "blue_hair")
     store.save_preset("ComfyUI", {"prefix": "best quality", "group": True})
+    store.save_lora_preset("我的角色", "sks, <lora:my_char:0.8>")
     store.create_list("場景")
     store.add_tag("classroom")
 
@@ -53,6 +54,8 @@ def test_round_trip_into_a_fresh_database_restores_everything_but_settings(tmp_p
     assert applied["applied"] is True
     assert applied["added"]["mappings"] == ["藍髮"]
     assert applied["added"]["prompt_presets"] == ["ComfyUI"]
+    assert applied["added"]["lora_presets"] == ["我的角色"]
+    assert fresh.list_lora_presets() == {"我的角色": "sks, <lora:my_char:0.8>"}
     # The fresh database's empty "預設" list is filled rather than reported as a conflict.
     assert applied["added"]["tag_lists"] == ["預設", "場景"]
     assert applied["conflicts"]["tag_lists"] == []
@@ -74,8 +77,14 @@ def test_restore_into_the_same_database_changes_nothing(tmp_path):
 
     result = client.post("/api/backup/restore", json={"data": exported, "apply": True}).json()
 
-    assert result["added"] == {"mappings": [], "tag_lists": [], "prompt_presets": [], "favorite_tags": []}
-    assert result["conflicts"] == {"mappings": [], "tag_lists": [], "prompt_presets": []}
+    assert result["added"] == {
+        "mappings": [],
+        "tag_lists": [],
+        "prompt_presets": [],
+        "lora_presets": [],
+        "favorite_tags": [],
+    }
+    assert result["conflicts"] == {"mappings": [], "tag_lists": [], "prompt_presets": [], "lora_presets": []}
     assert client.get("/api/backup").json()["data"] == exported
 
 
@@ -85,9 +94,12 @@ def test_conflicts_keep_the_current_data_and_are_reported(tmp_path):
     exported = client.get("/api/backup").json()["data"]
     store.set_mapping("藍髮", "aqua_hair")
     store.save_preset("ComfyUI", {"prefix": "mine"})
+    store.save_lora_preset("我的角色", "sks2")
 
     result = client.post("/api/backup/restore", json={"data": exported, "apply": True}).json()
 
+    assert result["conflicts"]["lora_presets"] == ["我的角色"]
+    assert store.list_lora_presets() == {"我的角色": "sks2"}
     assert result["conflicts"]["mappings"] == ["藍髮"]
     assert result["conflicts"]["prompt_presets"] == ["ComfyUI"]
     assert store.get_mapping("藍髮") == "aqua_hair"
@@ -99,7 +111,8 @@ def test_restore_rejects_malformed_backups_without_writing(tmp_path):
     good = {"version": 1, "local_mappings": [{"chinese_query": "藍髮", "tag": "blue_hair"}]}
     bad_weight = {**good, "tag_lists": [{"name": "x", "tags": ["a"], "weights": {"a": 9}}]}
 
-    for data in ({"version": 2}, {"local_mappings": []}, bad_weight, {**good, "prompt_presets": [{"name": "p"}]}):
+    bad_lora = {**good, "lora_presets": [{"name": "x", "text": ""}]}
+    for data in ({"version": 2}, {"local_mappings": []}, bad_weight, {**good, "prompt_presets": [{"name": "p"}]}, bad_lora):
         response = client.post("/api/backup/restore", json={"data": data, "apply": True})
         assert response.status_code == 422, data
     assert store.get_mapping("藍髮") is None

@@ -195,6 +195,15 @@ class PresetsResponse(BaseModel):
     presets: list[dict[str, Any]]
 
 
+class LoraPresetRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=PROMPT_AFFIX_LIMIT)
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def strip_text(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
+
+
 class PromptsResponse(BaseModel):
     positive: str
     negative: str

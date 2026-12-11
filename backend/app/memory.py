@@ -114,6 +114,18 @@ class MemoryTagListStore:
         self._active = list_id
         return list_id
 
+    def duplicate_list(self, list_id: int, name: str) -> int:
+        source = self._lists[list_id]
+        created = self.create_list(name)
+        self._lists[created].update(
+            positive=list(source["positive"]),
+            negative=list(source["negative"]),
+            weights=dict(source["weights"]),
+            trigger=source["trigger"],
+            links=dict(source["links"]),
+        )
+        return created
+
     def rename_list(self, list_id: int, name: str) -> None:
         self._lists[list_id]["name"] = name
 
@@ -153,6 +165,7 @@ class MemoryPersonalTagStore:
 class MemoryPresetStore:
     def __init__(self) -> None:
         self._presets: dict[str, dict[str, Any]] = {}
+        self._lora: dict[str, str] = {}
 
     def list_presets(self) -> dict[str, dict[str, Any]]:
         return {name: options.copy() for name, options in self._presets.items()}
@@ -162,6 +175,15 @@ class MemoryPresetStore:
 
     def delete_preset(self, name: str) -> None:
         self._presets.pop(name, None)
+
+    def list_lora_presets(self) -> dict[str, str]:
+        return dict(sorted(self._lora.items()))
+
+    def save_lora_preset(self, name: str, text: str) -> None:
+        self._lora[name] = text
+
+    def delete_lora_preset(self, name: str) -> None:
+        self._lora.pop(name, None)
 
 
 class MemorySettingsStore:

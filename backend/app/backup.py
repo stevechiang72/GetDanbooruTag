@@ -92,12 +92,28 @@ def normalize(data: Any) -> dict[str, Any]:
             raise ValueError("備份檔的「Prompt 預設」格式不正確。")
         presets.setdefault(name.strip(), options)
 
+    # LoRA presets (ADR 0021); backups made before them have none.
+    lora_presets: dict[str, str] = {}
+    for item in _records(data.get("lora_presets"), "LoRA 預設"):
+        name, text = item.get("name"), item.get("text")
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > LIST_NAME_LIMIT:
+            raise ValueError("備份檔的「LoRA 預設」名稱不正確。")
+        if not isinstance(text, str) or not text.strip() or len(text) > PROMPT_AFFIX_LIMIT:
+            raise ValueError("備份檔的「LoRA 預設」格式不正確。")
+        lora_presets.setdefault(name.strip(), text.strip())
+
     # Favorite Tags (ADR 0016); backups made before them have none. Recent Tags are history and never backed up.
     favorites = _strings(data.get("favorite_tags", []), "收藏")
     if any(len(tag) > NAME_LIMIT for tag in favorites):
         raise ValueError("備份檔的「收藏」格式不正確。")
 
-    return {"mappings": mappings, "tag_lists": lists, "prompt_presets": presets, "favorite_tags": favorites}
+    return {
+        "mappings": mappings,
+        "tag_lists": lists,
+        "prompt_presets": presets,
+        "lora_presets": lora_presets,
+        "favorite_tags": favorites,
+    }
 
 
 def _is_empty_list(content: dict[str, Any]) -> bool:
@@ -112,13 +128,14 @@ def plan_restore(current: dict[str, Any], data: Any) -> dict[str, Any]:
     incoming = normalize(data)
     existing = normalize(current)
 
-    additions: dict[str, Any] = {"mappings": {}, "tag_lists": {}, "prompt_presets": {}}
-    conflicts: dict[str, list[str]] = {"mappings": [], "tag_lists": [], "prompt_presets": []}
+    kinds = ("mappings", "tag_lists", "prompt_presets", "lora_presets")
+    additions: dict[str, Any] = {kind: {} for kind in kinds}
+    conflicts: dict[str, list[str]] = {kind: [] for kind in kinds}
     unchanged = 0
     # Favorites are a set: one the user already has is unchanged, any other is added; they never conflict.
     additions["favorite_tags"] = [tag for tag in incoming["favorite_tags"] if tag not in existing["favorite_tags"]]
     unchanged += len(incoming["favorite_tags"]) - len(additions["favorite_tags"])
-    for kind in ("mappings", "tag_lists", "prompt_presets"):
+    for kind in kinds:
         for key, value in incoming[kind].items():
             if key not in existing[kind]:
                 additions[kind][key] = value
@@ -135,6 +152,7 @@ def plan_restore(current: dict[str, Any], data: Any) -> dict[str, Any]:
             "mappings": list(additions["mappings"]),
             "tag_lists": list(additions["tag_lists"]),
             "prompt_presets": list(additions["prompt_presets"]),
+            "lora_presets": list(additions["lora_presets"]),
             "favorite_tags": additions["favorite_tags"],
         },
         "conflicts": conflicts,

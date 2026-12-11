@@ -86,6 +86,19 @@ export function BrowserNav({ shelves, groups, ready, place, counts, onPick }: Pr
       {!ready && (
         <p className="hint">本機 Tag 資料庫下載完成後，這裡會多出 Danbooru 的 Tag 群組（髮型、服裝、姿勢……共約八千個 Tag）。</p>
       )}
+      {groups.length > 0 && (
+        <details className="hue-legend">
+          <summary>顏色代表的分類</summary>
+          {/* Tag 的底色依分類而定；這裡把每個顏色對應的分類列出來。 */}
+          <ul aria-label="分類與顏色">
+            {groups.map(group => (
+              <li key={group.key} style={{ "--hue": groupHue(group.key, groups) } as React.CSSProperties}>
+                {group.label}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
     </nav>
   );
 }

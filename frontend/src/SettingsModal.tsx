@@ -12,8 +12,9 @@ const KEY_LABELS: Record<KeyProvider, { title: string; hint: string }> = {
 type RestoreSummary = {
   applied: boolean;
   /** favorite_tags：收藏（ADR 0016），只會新增、不會衝突。 */
-  added: { mappings: string[]; tag_lists: string[]; prompt_presets: string[]; favorite_tags?: string[] };
-  conflicts: { mappings: string[]; tag_lists: string[]; prompt_presets: string[] };
+  /** lora_presets：LoRA 預設（ADR 0021）。 */
+  added: { mappings: string[]; tag_lists: string[]; prompt_presets: string[]; lora_presets?: string[]; favorite_tags?: string[] };
+  conflicts: { mappings: string[]; tag_lists: string[]; prompt_presets: string[]; lora_presets?: string[] };
   unchanged: number;
 };
 
@@ -31,14 +32,21 @@ function describeRestore(summary: RestoreSummary): string {
   const added = summary.added;
   const conflicts = summary.conflicts;
   const favorites = added.favorite_tags?.length ?? 0;
-  const addedCount = added.mappings.length + added.tag_lists.length + added.prompt_presets.length + favorites;
-  const conflictCount = conflicts.mappings.length + conflicts.tag_lists.length + conflicts.prompt_presets.length;
+  const loras = added.lora_presets?.length ?? 0;
+  const addedCount = added.mappings.length + added.tag_lists.length + added.prompt_presets.length + loras + favorites;
+  const conflictNames = [
+    ...conflicts.mappings,
+    ...conflicts.tag_lists,
+    ...conflicts.prompt_presets,
+    ...(conflicts.lora_presets ?? []),
+  ];
+  const conflictCount = conflictNames.length;
   const lines = [
-    `將新增：本機對應 ${added.mappings.length} 筆、Tag 清單 ${added.tag_lists.length} 組、Prompt 預設 ${added.prompt_presets.length} 個、收藏 ${favorites} 個。`,
+    `將新增：本機對應 ${added.mappings.length} 筆、Tag 清單 ${added.tag_lists.length} 組、Prompt 預設 ${added.prompt_presets.length} 個、LoRA 預設 ${loras} 個、收藏 ${favorites} 個。`,
   ];
   if (added.tag_lists.length) lines.push(`新增的清單：${added.tag_lists.join("、")}`);
   if (conflictCount) {
-    const names = [...conflicts.mappings, ...conflicts.tag_lists, ...conflicts.prompt_presets];
+    const names = conflictNames;
     lines.push(`有 ${conflictCount} 筆名稱相同但內容不同，會保留目前版本：${names.slice(0, 8).join("、")}${names.length > 8 ? "…" : ""}`);
   }
   lines.push(`已有相同內容而略過：${summary.unchanged} 筆。設定與 API Key 不會被還原。`);

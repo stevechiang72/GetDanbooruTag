@@ -6,7 +6,7 @@ from fastapi import FastAPI, HTTPException, Query
 
 from ..constants import TAG_LIST_NAME_LIMIT
 from ..exporter import ListExporter
-from ..models import PresetsResponse, PromptOptions, PromptsResponse
+from ..models import LoraPresetRequest, PresetsResponse, PromptOptions, PromptsResponse
 from ..protocols import PresetStore, TagListStore
 
 
@@ -78,6 +78,28 @@ def register(app: FastAPI, *, tag_list_store: TagListStore, preset_store: Preset
     def save_prompt_preset(name: str, options: PromptOptions) -> PresetsResponse:
         preset_store.save_preset(preset_name(name), options.model_dump())
         return presets_response()
+
+    def lora_response() -> PresetsResponse:
+        return PresetsResponse(
+            presets=[{"name": name, "text": text} for name, text in preset_store.list_lora_presets().items()]
+        )
+
+    @app.get("/api/lora-presets", response_model=PresetsResponse)
+    def get_lora_presets() -> PresetsResponse:
+        return lora_response()
+
+    @app.put("/api/lora-presets/{name}", response_model=PresetsResponse)
+    def save_lora_preset(name: str, request: LoraPresetRequest) -> PresetsResponse:
+        """Save (or replace) a named trigger text, e.g. a LoRA's activation words and <lora:...> tag (ADR 0021)."""
+        preset_store.save_lora_preset(preset_name(name), request.text)
+        return lora_response()
+
+    @app.delete("/api/lora-presets/{name}", response_model=PresetsResponse)
+    def delete_lora_preset(name: str) -> PresetsResponse:
+        if name not in preset_store.list_lora_presets():
+            raise HTTPException(status_code=404, detail="找不到這個 LoRA 預設。")
+        preset_store.delete_lora_preset(name)
+        return lora_response()
 
     @app.delete("/api/prompt-presets/{name}", response_model=PresetsResponse)
     def delete_prompt_preset(name: str) -> PresetsResponse:

@@ -3,6 +3,9 @@ import { readPref, request, writePref } from "./api";
 import { groupHue, groupLabel, groupTags } from "./groups";
 import { anchorFor } from "./listOrder";
 import { compactCount } from "./TagChip";
+import { copyName } from "./listName";
+import { addedTerms } from "./trigger";
+import { importSummary, type ImageImport, type ImageOutcome } from "./imageImport";
 import type { Section, TagGroup } from "./types";
 
 type TagListInfo = { id: number; name: string; count: number };
@@ -14,7 +17,10 @@ type Dragging = { tag: string; scope: string };
 
 type DropTarget = { tag: string; side: "before" | "after" };
 
-type NameEditor = { mode: "create" | "rename" | "preset"; name: string };
+type NameEditor = { mode: "create" | "rename" | "duplicate" | "preset" | "lora"; name: string };
+
+/** 常用 LoRA 的觸發詞（ADR 0021）。 */
+type LoraPreset = { name: string; text: string };
 
 type TagAnalysis = {
   name: string;
@@ -55,15 +61,6 @@ type Preset = {
     negative_prefix: string;
     negative_suffix: string;
   };
-};
-
-type ImageImport = {
-  source: "comfyui" | "a1111";
-  added: Record<Section, string[]>;
-  weights: Record<string, number>;
-  skipped: string[];
-  tags: string[];
-  negative_tags: string[];
 };
 
 type Props = {
@@ -214,6 +211,8 @@ export function TagListPanel({
   const [options, setOptions] = useState<PromptOptions>(loadOptions);
   const [presets, setPresets] = useState<Preset[]>([]);
   const [presetName, setPresetName] = useState("");
+  const [loraPresets, setLoraPresets] = useState<LoraPreset[]>([]);
+  const [loraName, setLoraName] = useState("");
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
@@ -226,6 +225,8 @@ export function TagListPanel({
   // 拖放事件可能比重新繪製還快，判斷時讀 ref 而不是上一次繪製時的狀態。
   const draggingRef = useRef<Dragging | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  // 正把檔案拖到右側欄上（顯示可以放下匯入的提示）。
+  const [fileOver, setFileOver] = useState(false);
   const tagItems = useRef<HTMLDivElement>(null);
   // 即時預覽複製出的 Prompt（與「複製」用同一個伺服器輸出，所以權重、跳脫、分類排序都一樣）。
   const [preview, setPreview] = useState<{ positive: string; negative: string } | null>(null);
@@ -243,11 +244,32 @@ export function TagListPanel({
     target?.querySelector<HTMLButtonElement>(".pick-name")?.focus();
   }, [tags, negativeTags]);
 
+  // 檔案沒放準（落在右側欄外）時什麼都不做，免得瀏覽器直接打開圖片、離開這個頁面。
+  useEffect(() => {
+    const ignoreFiles = (event: DragEvent) => {
+      if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+    };
+    const clear = () => setFileOver(false);
+    window.addEventListener("dragover", ignoreFiles);
+    window.addEventListener("drop", ignoreFiles);
+    window.addEventListener("drop", clear);
+    window.addEventListener("dragend", clear);
+    return () => {
+      window.removeEventListener("dragover", ignoreFiles);
+      window.removeEventListener("drop", ignoreFiles);
+      window.removeEventListener("drop", clear);
+      window.removeEventListener("dragend", clear);
+    };
+  }, []);
+
   useEffect(() => {
     request<TagLists>("/api/tag-lists").then(setTagLists).catch(() => setMessage("無法讀取 Tag 清單列表。"));
     request<{ presets: Preset[] }>("/api/prompt-presets")
       .then(data => setPresets(data.presets))
       .catch(() => setMessage("無法讀取 Prompt 預設。"));
+    request<{ presets: LoraPreset[] }>("/api/lora-presets")
+      .then(data => setLoraPresets(data.presets))
+      .catch(() => setMessage("無法讀取 LoRA 預設。"));
   }, []);
 
   useEffect(() => {
@@ -288,6 +310,35 @@ export function TagListPanel({
     onTrigger(triggerInput.current?.value ?? triggerDraft);
   }
 
+  /** 套用選到的 LoRA 預設：加在觸發詞後面（可以疊好幾個 LoRA），觸發詞裡已經有的詞不重複加。 */
+  function applyLora() {
+    const preset = loraPresets.find(item => item.name === loraName);
+    if (!preset) return;
+    const current = (triggerInput.current?.value ?? triggerDraft).trim().replace(/,\s*$/, "");
+    const missing = addedTerms(current, preset.text);
+    if (!missing.length) {
+      setMessage(`觸發詞裡已經有「${preset.name}」的內容。`);
+      return;
+    }
+    const next = [current, ...missing].filter(Boolean).join(", ");
+    setTriggerDraft(next);
+    window.clearTimeout(triggerTimer.current);
+    onTrigger(next);
+    setMessage(`已套用 LoRA 預設「${preset.name}」（Ctrl+Z 可以復原）。`);
+  }
+
+  function deleteLora() {
+    if (!loraName) return Promise.resolve();
+    return attempt(async () => {
+      const data = await request<{ presets: LoraPreset[] }>(`/api/lora-presets/${encodeURIComponent(loraName)}`, {
+        method: "DELETE",
+      });
+      setLoraPresets(data.presets);
+      setMessage(`已刪除 LoRA 預設「${loraName}」。`);
+      setLoraName("");
+    });
+  }
+
   function scheduleTrigger() {
     window.clearTimeout(triggerTimer.current);
     triggerTimer.current = window.setTimeout(commitTrigger, TRIGGER_DELAY);
@@ -323,6 +374,10 @@ export function TagListPanel({
   }, [tags, negativeTags, weights, options, trigger, triggerLinks]);
 
   const analysisByName = new Map((analysis?.tags ?? []).map(item => [item.name, item]));
+  // 分析結果比清單晚到：已經移除的 Tag 不再列出，剩不到兩個的衝突也就不算了。
+  const conflicts = (analysis?.conflicts ?? [])
+    .map(conflict => ({ ...conflict, tags: conflict.tags.filter(tag => tags.includes(tag)) }))
+    .filter(conflict => conflict.tags.length > 1);
   const activeList = tagLists?.lists.find(item => item.id === tagLists.active_id);
 
   function changeOptions(patch: Partial<PromptOptions>) {
@@ -397,21 +452,37 @@ export function TagListPanel({
     });
   }
 
-  function importImage(file?: File) {
-    if (!file) return Promise.resolve();
+  /** 匯入一或多張 PNG 內嵌的提示詞，依序合併進作用中清單；整批算一步，Ctrl+Z 一次復原。 */
+  function importImages(files: File[]) {
+    const pngs = files.filter(file => file.type === "image/png" || file.name.toLowerCase().endsWith(".png"));
+    if (!pngs.length) {
+      if (files.length) setMessage("只能匯入 PNG 圖片。");
+      return Promise.resolve();
+    }
     return attempt(async () => {
-      const data = await request<ImageImport>("/api/tag-list/import-image", {
-        method: "POST",
-        headers: { "Content-Type": "image/png" },
-        body: await file.arrayBuffer(),
-      });
-      await reload(`從圖片匯入「${file.name}」`);
-      const skipped = data.skipped.length
-        ? `，略過 ${data.skipped.length} 個查不到的詞（${data.skipped.slice(0, 5).join("、")}${data.skipped.length > 5 ? "…" : ""}）`
-        : "";
-      setMessage(
-        `已從${data.source === "comfyui" ? " ComfyUI" : " A1111"} 圖片匯入：正向 +${data.added.positive.length}、負面 +${data.added.negative.length}${skipped}。`,
-      );
+      // 先讓送出中的清單變更存好，匯入才不會和它們交錯。
+      const outcomes = await afterListChanges(async () => {
+        const results: ImageOutcome[] = [];
+        for (const file of pngs) {
+          try {
+            const data = await request<ImageImport>("/api/tag-list/import-image", {
+              method: "POST",
+              headers: { "Content-Type": "image/png" },
+              body: await file.arrayBuffer(),
+            });
+            results.push({ file: file.name, data });
+          } catch (error) {
+            results.push({ file: file.name, error: error instanceof Error ? error.message : "讀取失敗" });
+          }
+        }
+        return results;
+      }, () => true);
+      if (!outcomes) return;
+      const imported = outcomes.filter(outcome => "data" in outcome);
+      if (imported.length) {
+        await reload(imported.length === 1 ? `從圖片匯入「${imported[0].file}」` : `從 ${imported.length} 張圖片匯入`);
+      }
+      setMessage(importSummary(outcomes));
     });
   }
 
@@ -442,6 +513,34 @@ export function TagListPanel({
         setPresetName(name);
         setNameEditor(null);
         setMessage(`已儲存 Prompt 預設「${name}」。`);
+      });
+    }
+    if (nameEditor.mode === "lora") {
+      const text = (triggerInput.current?.value ?? triggerDraft).trim();
+      return attempt(async () => {
+        const data = await request<{ presets: LoraPreset[] }>(`/api/lora-presets/${encodeURIComponent(name)}`, {
+          method: "PUT",
+          body: JSON.stringify({ text }),
+        });
+        setLoraPresets(data.presets);
+        setLoraName(name);
+        setNameEditor(null);
+        setMessage(`已把目前的觸發詞存成 LoRA 預設「${name}」。`);
+      });
+    }
+    if (nameEditor.mode === "duplicate") {
+      const sourceId = tagLists.active_id;
+      return attempt(async () => {
+        // 先讓送出中的變更（含觸發詞）存進原本的清單，再另存。
+        const lists = await afterListChanges(
+          () => request<TagLists>(`/api/tag-lists/${sourceId}/duplicate`, { method: "POST", body: JSON.stringify({ name }) }),
+          () => true,
+        );
+        if (!lists) return;
+        setTagLists(lists);
+        setNameEditor(null);
+        await reload();
+        setMessage(`已另存成「${name}」並切換過去，原本的清單不變。`);
       });
     }
     const creating = nameEditor.mode === "create";
@@ -663,9 +762,17 @@ export function TagListPanel({
         autoFocus
         value={nameEditor.name}
         maxLength={60}
-        aria-label={nameEditor.mode === "preset" ? "預設名稱" : "清單名稱"}
+        aria-label={nameEditor.mode === "preset" || nameEditor.mode === "lora" ? "預設名稱" : "清單名稱"}
         placeholder={
-          nameEditor.mode === "create" ? "新清單名稱，例如：角色 A" : nameEditor.mode === "preset" ? "預設名稱，例如：ComfyUI" : "清單名稱"
+          nameEditor.mode === "create"
+            ? "新清單名稱，例如：角色 A"
+            : nameEditor.mode === "preset"
+              ? "預設名稱，例如：ComfyUI"
+              : nameEditor.mode === "duplicate"
+                ? "新的一組清單的名稱"
+                : nameEditor.mode === "lora"
+                  ? "LoRA 預設名稱，例如：角色 A"
+                  : "清單名稱"
         }
         onChange={event => setNameEditor({ ...nameEditor, name: event.target.value })}
       />
@@ -679,7 +786,33 @@ export function TagListPanel({
   );
 
   return (
-    <aside className="taglist" aria-label="已選的 Tag">
+    <aside
+      className="taglist"
+      aria-label="已選的 Tag"
+      data-file-over={fileOver || undefined}
+      // 從檔案總管把 PNG 拖進來就匯入（Tag 之間的拖曳排序不帶檔案，不受影響）。
+      // WebView2 可能只送 dragenter 就放下：dragenter 也要表示「可以放這裡」，drop 才會發生。
+      onDragEnter={event => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        setFileOver(true);
+      }}
+      onDragOver={event => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+      }}
+      onDragLeave={event => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFileOver(false);
+      }}
+      onDrop={event => {
+        if (!event.dataTransfer.files.length) return;
+        event.preventDefault();
+        setFileOver(false);
+        void importImages([...event.dataTransfer.files]);
+      }}
+    >
       <div className="tray-head">
         <h2>
           已選 <span>{tags.length}</span>
@@ -742,12 +875,20 @@ export function TagListPanel({
           負面（不想出現）
         </label>
       </fieldset>
-      {analysis && analysis.conflicts.length > 0 && (
+      {conflicts.length > 0 && (
         <ul className="conflicts" aria-label="可能衝突的 Tag">
-          {analysis.conflicts.map(conflict => (
+          {conflicts.map(conflict => (
             <li key={conflict.tags.join("|")}>
               <code>{conflict.tags.join(" + ")}</code>
               {conflict.reason}
+              {/* 一鍵修正：移除其中一個（和點已選的 Tag 一樣，可以用 Ctrl+Z 復原）。 */}
+              <span className="conflict-fixes">
+                {conflict.tags.map(tag => (
+                  <button key={tag} type="button" title={`從清單移除 ${tag}（Ctrl+Z 可以復原）`} onClick={() => onRemove(tag)}>
+                    移除 {labelOf(tag) ?? analysisByName.get(tag)?.chinese_name ?? tag}
+                  </button>
+                ))}
+              </span>
             </li>
           ))}
         </ul>
@@ -777,6 +918,36 @@ export function TagListPanel({
           }}
           onBlur={commitTrigger}
         />
+        <div className="lora-row">
+          <select value={loraName} aria-label="LoRA 預設" onChange={event => setLoraName(event.target.value)}>
+            <option value="">{loraPresets.length ? "LoRA 預設…" : "還沒有 LoRA 預設"}</option>
+            {loraPresets.map(preset => (
+              <option key={preset.name} value={preset.name} title={preset.text}>
+                {preset.name}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            disabled={!loraName}
+            title={loraName ? `把「${loraName}」加到觸發詞後面（Ctrl+Z 可以復原）` : "先選一個 LoRA 預設"}
+            onClick={applyLora}
+          >
+            套用
+          </button>
+          <button
+            type="button"
+            disabled={!triggerDraft.trim()}
+            title="把目前的觸發詞存起來，其他清單也能一鍵套用"
+            onClick={() => setNameEditor({ mode: "lora", name: loraName })}
+          >
+            存成預設
+          </button>
+          <button type="button" disabled={!loraName} onClick={deleteLora}>
+            刪除
+          </button>
+        </div>
+        {nameEditor?.mode === "lora" && nameForm}
       </div>
       <div className="tag-items" ref={tagItems}>
         {tags.length > 1 && (
@@ -803,12 +974,17 @@ export function TagListPanel({
       <div className="copy-primary">
         {preview && (
           <output className="prompt-preview" aria-label="複製出來的 Prompt 預覽" aria-live="off">
-            {preview.positive && <span>{preview.positive}</span>}
+            {/* 點預覽的哪一段就複製那一段，不必再找按鈕。 */}
+            {preview.positive && (
+              <button type="button" title="點一下複製 Prompt" onClick={() => copy("prompt")}>
+                {preview.positive}
+              </button>
+            )}
             {preview.negative && (
-              <span className="negative">
+              <button type="button" className="negative" title="點一下複製負面 Prompt" onClick={() => copy("prompt", "negative")}>
                 <b>負面：</b>
                 {preview.negative}
-              </span>
+              </button>
             )}
           </output>
         )}
@@ -825,15 +1001,26 @@ export function TagListPanel({
       </label>
       {tagLists && (
         <details className="list-manage">
-          <summary>管理清單（新增、改名、合併複製）</summary>
+          <summary>管理清單（新增、改名、另存一份、合併複製）</summary>
           <div className="list-actions">
             <button onClick={() => setNameEditor({ mode: "create", name: "" })}>新增</button>
             <button onClick={() => setNameEditor({ mode: "rename", name: activeList?.name ?? "" })}>改名</button>
+            <button
+              title="把這組清單的 Tag、負面 Tag、權重與觸發詞存成新的一組，原本的不變"
+              onClick={() =>
+                setNameEditor({
+                  mode: "duplicate",
+                  name: copyName(activeList?.name ?? "", tagLists.lists.map(item => item.name)),
+                })
+              }
+            >
+              另存一份
+            </button>
             <button onClick={deleteActiveList} disabled={tagLists.lists.length < 2}>
               刪除
             </button>
           </div>
-          {nameEditor?.mode !== "preset" && nameForm}
+          {nameEditor?.mode !== "preset" && nameEditor?.mode !== "lora" && nameForm}
           {tagLists.lists.length > 1 && (
             <div className="merge-copy">
               <p className="hint">合併複製多組清單：</p>
@@ -939,7 +1126,10 @@ export function TagListPanel({
           </button>
           <button onClick={exportTextFile}>匯出 .txt</button>
           <button onClick={() => importInput.current?.click()}>匯入 .txt</button>
-          <button onClick={() => imageInput.current?.click()} title="讀取 ComfyUI 或 A1111 圖片內嵌的提示詞（僅 PNG）">
+          <button
+            onClick={() => imageInput.current?.click()}
+            title="讀取 ComfyUI 或 A1111 圖片內嵌的提示詞（僅 PNG）；可以一次選多張合併，也可以直接把圖片拖到右側欄"
+          >
             匯入 PNG 圖片
           </button>
         </div>
@@ -958,9 +1148,10 @@ export function TagListPanel({
         ref={imageInput}
         type="file"
         accept="image/png"
+        multiple
         hidden
         onChange={event => {
-          void importImage(event.target.files?.[0]);
+          void importImages([...(event.target.files ?? [])]);
           event.target.value = "";
         }}
       />

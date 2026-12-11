@@ -31,6 +31,7 @@ def source(tmp_path):
     store.set_weights({"long_hair": 1.2})
     store.set_mapping("長髮", "long_hair")
     store.save_preset("mine", {"prefix": "masterpiece"})
+    store.save_lora_preset("secret", "my_secret_lora")
     store.update({"inference_provider": "openrouter", "openrouter_model": "some/model"})
     store.save_localizations([{"name": "long_hair", "chinese_name": "長髮", "description": "長頭髮"}], provider="openrouter", model="m")
     store.set_catalog_state({"translation_paused": "1"})
@@ -56,6 +57,7 @@ def test_the_seed_keeps_the_tag_database_and_nothing_personal(source, tmp_path):
         "tag_list_items",
         "local_mapping",
         "prompt_presets",
+        "lora_presets",
         "settings",
         "tag_translation_misses",
         "recent_tags",

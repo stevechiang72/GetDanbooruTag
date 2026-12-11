@@ -151,6 +151,11 @@ class SqliteStore(CatalogStoreMixin):
         )
 
     @staticmethod
+    def _migration_8_lora_presets(connection: sqlite3.Connection) -> None:
+        # LoRA presets (ADR 0021): named trigger text to put into any list's trigger words.
+        connection.execute("CREATE TABLE IF NOT EXISTS lora_presets (name TEXT PRIMARY KEY, text TEXT NOT NULL)")
+
+    @staticmethod
     def _migration_7_chinese_fold(connection: sqlite3.Connection) -> None:
         # Traditional and Simplified compare as one (ADR 0019): a folded copy of each Chinese and other name.
         refold_chinese(connection)
@@ -439,12 +444,55 @@ class SqliteStore(CatalogStoreMixin):
         with self._connect() as connection:
             connection.execute("DELETE FROM prompt_presets WHERE name = ?", (name,))
 
+    def list_lora_presets(self) -> dict[str, str]:
+        with self._connect() as connection:
+            rows = connection.execute("SELECT name, text FROM lora_presets ORDER BY name").fetchall()
+        return {row["name"]: row["text"] for row in rows}
+
+    def save_lora_preset(self, name: str, text: str) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                "INSERT INTO lora_presets(name, text) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET text = excluded.text",
+                (name, text),
+            )
+
+    def delete_lora_preset(self, name: str) -> None:
+        with self._connect() as connection:
+            connection.execute("DELETE FROM lora_presets WHERE name = ?", (name,))
+
     def create_list(self, name: str) -> int:
         try:
             with self._connect() as connection:
                 connection.execute("UPDATE tag_lists SET is_active = 0")
                 created = connection.execute("INSERT INTO tag_lists(name, is_active) VALUES (?, 1)", (name,)).lastrowid
                 assert created is not None
+                return created
+        except sqlite3.IntegrityError:
+            raise DuplicateListName(name) from None
+
+    def duplicate_list(self, list_id: int, name: str) -> int:
+        try:
+            with self._connect() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                trigger = connection.execute("SELECT trigger_words FROM tag_lists WHERE id = ?", (list_id,)).fetchone()
+                if trigger is None:
+                    raise KeyError(list_id)
+                connection.execute("UPDATE tag_lists SET is_active = 0")
+                created = connection.execute(
+                    "INSERT INTO tag_lists(name, is_active, trigger_words) VALUES (?, 1, ?)",
+                    (name, trigger["trigger_words"]),
+                ).lastrowid
+                assert created is not None
+                connection.execute(
+                    "INSERT INTO tag_list_items(list_id, position, tag, section, weight) "
+                    "SELECT ?, position, tag, section, weight FROM tag_list_items WHERE list_id = ? ORDER BY position",
+                    (created, list_id),
+                )
+                connection.execute(
+                    "INSERT INTO tag_list_trigger_links(list_id, tag, added) "
+                    "SELECT ?, tag, added FROM tag_list_trigger_links WHERE list_id = ? ORDER BY rowid",
+                    (created, list_id),
+                )
                 return created
         except sqlite3.IntegrityError:
             raise DuplicateListName(name) from None
@@ -615,6 +663,7 @@ class SqliteStore(CatalogStoreMixin):
             ]
             active_tags = self._tags_of(connection, self._active_list_id(connection))
             presets = connection.execute("SELECT name, options FROM prompt_presets ORDER BY name").fetchall()
+            lora_presets = connection.execute("SELECT name, text FROM lora_presets ORDER BY name").fetchall()
             favorites = self._favorites(connection)
         return {
             "version": backup.BACKUP_VERSION,
@@ -622,6 +671,7 @@ class SqliteStore(CatalogStoreMixin):
             "tag_list": active_tags,
             "tag_lists": tag_lists,
             "prompt_presets": [{"name": row["name"], "options": json.loads(row["options"])} for row in presets],
+            "lora_presets": [{"name": row["name"], "text": row["text"]} for row in lora_presets],
             "local_mappings": [dict(row) for row in mappings],
             "favorite_tags": favorites,
         }
@@ -659,6 +709,9 @@ class SqliteStore(CatalogStoreMixin):
                     "INSERT INTO prompt_presets(name, options) VALUES (?, ?)",
                     [(name, json.dumps(options, ensure_ascii=False)) for name, options in additions["prompt_presets"].items()],
                 )
+                connection.executemany(
+                    "INSERT INTO lora_presets(name, text) VALUES (?, ?)", additions["lora_presets"].items()
+                )
                 # Restored favorites go behind the current ones, keeping their own newest-first order.
                 oldest = connection.execute("SELECT COALESCE(MIN(added_at), 1) FROM favorite_tags").fetchone()[0]
                 connection.executemany(
@@ -690,4 +743,5 @@ SqliteStore.MIGRATIONS = [
     SqliteStore._migration_5_personal_tags,
     SqliteStore._migration_6_trigger_words,
     SqliteStore._migration_7_chinese_fold,
+    SqliteStore._migration_8_lora_presets,
 ]

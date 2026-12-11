@@ -117,3 +117,38 @@ def test_export_include_rejects_unknown_or_malformed_ids():
     assert client.get("/api/tag-lists/export", params={"include": "999"}).status_code == 404
     assert client.get("/api/tag-lists/export", params={"include": "abc"}).status_code == 422
     assert client.get("/api/tag-lists/export", params={"include": ""}).status_code == 422
+
+
+def test_duplicating_a_list_activates_the_copy_with_a_unique_name():
+    client = make_client()
+    first_id = client.get("/api/tag-lists").json()["active_id"]
+    client.put("/api/tag-list/state", json={"tags": ["blue_hair", "smile"], "negative_tags": ["lowres"], "weights": {"smile": 1.1}})
+
+    copied = client.post(f"/api/tag-lists/{first_id}/duplicate", json={"name": " 預設 副本 "})
+
+    assert copied.status_code == 200
+    body = copied.json()
+    assert [(item["name"], item["count"]) for item in body["lists"]] == [("預設", 2), ("預設 副本", 2)]
+    assert body["active_id"] == body["lists"][1]["id"]
+    state = client.get("/api/tag-list/state").json()
+    assert (state["tags"], state["negative_tags"], state["weights"]) == (["blue_hair", "smile"], ["lowres"], {"smile": 1.1})
+    assert client.post(f"/api/tag-lists/{first_id}/duplicate", json={"name": "預設 副本"}).status_code == 409
+    assert client.post("/api/tag-lists/999/duplicate", json={"name": "x"}).status_code == 404
+
+
+def test_lora_presets_are_saved_listed_replaced_and_deleted():
+    client = make_client()
+
+    assert client.get("/api/lora-presets").json() == {"presets": []}
+    saved = client.put("/api/lora-presets/%20角色A%20", json={"text": "  sks, <lora:a:0.8>  "})
+    client.put("/api/lora-presets/畫風", json={"text": "style_x"})
+    client.put("/api/lora-presets/角色A", json={"text": "sks, <lora:a:0.6>"})
+
+    assert saved.status_code == 200
+    assert client.get("/api/lora-presets").json()["presets"] == [
+        {"name": "畫風", "text": "style_x"},
+        {"name": "角色A", "text": "sks, <lora:a:0.6>"},
+    ]
+    assert client.put("/api/lora-presets/x", json={"text": "  "}).status_code == 422
+    assert client.delete("/api/lora-presets/角色A").json()["presets"] == [{"name": "畫風", "text": "style_x"}]
+    assert client.delete("/api/lora-presets/角色A").status_code == 404

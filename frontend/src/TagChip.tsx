@@ -35,11 +35,14 @@ type ChipProps = {
   id?: string;
   /** 用鍵盤（搜尋框的 ↑↓）選到的那一顆。 */
   active?: boolean;
+  /** 有給時，Tag 角落多一顆 ☆／★ 可以直接收藏（ADR 0016）；聚焦在 Tag 上時按 F 也可以。 */
+  favorite?: boolean;
+  onFavorite?: (tag: string, favorite: boolean) => void;
 };
 
 /** 一個 Tag 就是一顆按鈕：點一下加入或移除，右鍵直接放進負面。 */
-export function TagChip({ item, groups, state, onToggle, action, id, active }: ChipProps) {
-  return (
+export function TagChip({ item, groups, state, onToggle, action, id, active, favorite, onFavorite }: ChipProps) {
+  const chip = (
     <button
       type="button"
       id={id}
@@ -55,6 +58,15 @@ export function TagChip({ item, groups, state, onToggle, action, id, active }: C
         event.preventDefault();
         onToggle(item, "negative");
       }}
+      onKeyDown={
+        onFavorite
+          ? event => {
+              if (event.key.toLowerCase() !== "f" || event.ctrlKey || event.altKey || event.metaKey) return;
+              event.preventDefault();
+              onFavorite(item.name, !favorite);
+            }
+          : undefined
+      }
     >
       <span className="chip-cn">{item.chinese_name?.trim() || item.name.replaceAll("_", " ")}</span>
       {item.chinese_name?.trim() && <span className="chip-en">{item.name}</span>}
@@ -62,6 +74,24 @@ export function TagChip({ item, groups, state, onToggle, action, id, active }: C
       {item.source === "ai_inference" && <span className="chip-flag">AI</span>}
       {item.post_count ? <span className="chip-count">{compactCount(item.post_count)}</span> : null}
     </button>
+  );
+  if (!onFavorite) return chip;
+  return (
+    <span className="chip-wrap" data-favorite={favorite || undefined}>
+      {chip}
+      {/* 不放進 Tab 順序（每顆 Tag 多一站太多）；鍵盤在 Tag 上按 F。 */}
+      <button
+        type="button"
+        className="chip-star"
+        tabIndex={-1}
+        title={favorite ? "已收藏；點一下取消（Tag 上按 F 也可以）" : "加入收藏（Tag 上按 F 也可以）"}
+        aria-label={favorite ? `取消收藏 ${item.name}` : `收藏 ${item.name}`}
+        aria-pressed={Boolean(favorite)}
+        onClick={() => onFavorite(item.name, !favorite)}
+      >
+        {favorite ? "★" : "☆"}
+      </button>
+    </span>
   );
 }
 
@@ -74,9 +104,11 @@ type GridProps = {
   /** 給搜尋框的 aria-controls／aria-activedescendant 用：容器 id，每顆是 `${id}-${index}`。 */
   id?: string;
   activeName?: string | null;
+  favorites?: Set<string>;
+  onFavorite?: (tag: string, favorite: boolean) => void;
 };
 
-export function ChipGrid({ items, groups, stateOf, onToggle, action, id, activeName }: GridProps) {
+export function ChipGrid({ items, groups, stateOf, onToggle, action, id, activeName, favorites, onFavorite }: GridProps) {
   return (
     <div className="chips" id={id}>
       {items.map((item, index) => (
@@ -89,6 +121,8 @@ export function ChipGrid({ items, groups, stateOf, onToggle, action, id, activeN
           state={stateOf(item.name)}
           onToggle={onToggle}
           action={action}
+          favorite={favorites?.has(item.name)}
+          onFavorite={onFavorite}
         />
       ))}
     </div>

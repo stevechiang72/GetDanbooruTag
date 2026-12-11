@@ -101,10 +101,27 @@ input, select {
 .settings { white-space: nowrap; }
 
 .workspace {
+  --left-width: 14rem;
   display: grid;
-  grid-template-columns: 14rem minmax(0, 1fr) 22rem;
+  /* 右側欄可以拉寬（--tray-width）；視窗變窄時仍替中間留下至少 420px。 */
+  grid-template-columns: var(--left-width) minmax(0, 1fr) clamp(280px, var(--tray-width, 22rem), calc(100vw - var(--left-width) - 420px));
   align-items: start;
 }
+.workspace > .taglist { grid-area: 1 / 3; }
+/* 右側欄左邊緣的拖曳把手：和右側欄疊在同一格，固定在畫面上不隨右側欄捲動。 */
+.tray-resizer {
+  grid-area: 1 / 3;
+  justify-self: start;
+  position: sticky;
+  inset-block-start: var(--topbar);
+  z-index: 2;
+  inline-size: 8px;
+  block-size: calc(100dvh - var(--topbar));
+  margin-inline-start: -4px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.tray-resizer:hover, .tray-resizer:focus-visible { background: linear-gradient(90deg, transparent 3px, var(--accent-2) 3px 5px, transparent 5px); outline: none; }
 .shelves, .taglist {
   position: sticky;
   inset-block-start: var(--topbar);
@@ -170,6 +187,20 @@ input, select {
   box-shadow: inset 3px 0 0 hsl(var(--hue, 255) 80% 70%);
 }
 .shelf-home[aria-current="page"] { box-shadow: inset 3px 0 0 var(--accent-2); background: #3b2f7a; }
+/* 分類顏色說明：和 Tag 用同一個底色公式，一眼對得上。 */
+.hue-legend { margin-block-start: .8rem; border-block-start: 1px solid var(--line); padding-block-start: .5rem; }
+.hue-legend > summary { color: var(--muted); font-size: .82rem; }
+.hue-legend > summary::before { background: conic-gradient(hsl(0 65% 58%), hsl(120 65% 58%), hsl(240 65% 58%), hsl(360 65% 58%)); }
+.shelves .hue-legend ul { display: flex; flex-wrap: wrap; gap: .3rem; padding: .3rem 0 0; }
+.hue-legend li {
+  padding: .12rem .45rem;
+  border-radius: 6px;
+  background: hsl(var(--hue, 220) 22% 16%);
+  border: 1px solid hsl(var(--hue, 220) 28% 27%);
+  box-shadow: inset 3px 0 0 hsl(var(--hue, 220) 65% 58%);
+  color: hsl(var(--hue, 220) 80% 85%);
+  font-size: .75rem;
+}
 
 /* ---------- 中間：Tag 牆 ---------- */
 .stage { padding: 1rem 1.25rem 0; min-inline-size: 0; }
@@ -225,6 +256,26 @@ input, select {
   color: #ffd479;
 }
 .chip[data-ai] { border-style: dashed; }
+/* 收藏鈕：滑鼠移到 Tag 上或 Tag 有焦點時才出現；已收藏的一直顯示 ★。 */
+.chip-wrap { position: relative; display: inline-flex; }
+.chip-wrap .chip { padding-inline-end: 1.5rem; }
+.chip-star {
+  position: absolute;
+  inset-block-end: .15rem;
+  inset-inline-end: .15rem;
+  padding: 0 .25rem;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: #7f8aa0;
+  font-size: .8rem;
+  line-height: 1.2;
+  opacity: 0;
+}
+.chip-wrap:hover .chip-star, .chip-wrap:focus-within .chip-star, .chip-wrap[data-favorite] .chip-star { opacity: 1; }
+.chip-wrap[data-favorite] .chip-star { color: #ffd479; }
+@media (hover: hover) { .chip-star:hover { background: #ffffff1a; color: #ffd479; } }
+@media (hover: none) { .chip-star { opacity: 1; } }
 /* 搜尋框用 ↑↓ 選到的結果：亮框加外圈，和滑鼠滑過、已選的樣子都不同。 */
 .chip[data-active] { outline: 2px solid var(--accent-2); outline-offset: 2px; }
 /* 已選：亮色底加 ✓；負面：暗紅底、虛線框加「負面」字樣。 */
@@ -281,6 +332,19 @@ input, select {
 /* The tray scrolls as a whole; its sections must keep their full height instead of shrinking
    (a section with its own min-block-size would otherwise be squeezed and spill over the next one). */
 .taglist > * { flex-shrink: 0; }
+.taglist[data-file-over] { outline: 2px dashed var(--accent-2); outline-offset: -6px; }
+.taglist[data-file-over]::after {
+  content: "放開以匯入 PNG 圖片的提示詞";
+  position: sticky;
+  inset-block-end: 1rem;
+  align-self: center;
+  padding: .4rem .8rem;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font-size: .85rem;
+  pointer-events: none;
+}
 .tray-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem .5rem; }
 .tray-head h2 { margin: 0; font-size: 1.15rem; white-space: nowrap; }
 .tray-head .clear-list { margin-inline-end: auto; padding: .3rem .6rem; font-size: .8rem; white-space: nowrap; }
@@ -339,7 +403,7 @@ input, select {
 .pick-name em { font-style: normal; font-size: .65rem; padding: 0 .25rem; border-radius: 4px; background: #3a3020; color: #e6c37a; }
 .pick-weight-badge { font-size: .7rem; color: #ffd479; }
 /* LoRA 觸發詞（ADR 0018）：欄位在正向 Tag 上方；連動選起來的 Tag 帶一個小標籤。 */
-.trigger-words { display: grid; gap: .25rem; margin-block: .25rem .5rem; }
+.trigger-words { display: grid; grid-template-columns: minmax(0, 1fr); gap: .25rem; margin-block: .25rem .5rem; }
 .trigger-words label { font-size: .8rem; font-weight: 600; }
 .trigger-words small { font-weight: 400; opacity: .7; }
 .trigger-words input { inline-size: 100%; font-family: ui-monospace, Consolas, monospace; font-size: .8rem; }
@@ -384,6 +448,12 @@ input, select {
 .conflicts { margin: 0; padding: .5rem .7rem; list-style: none; border: 1px solid #b99a57; border-radius: 8px; background: #241f14; font-size: .8rem; }
 .conflicts li { margin: .25rem 0; }
 .conflicts code { display: block; color: #ffd479; }
+.lora-row { display: flex; gap: .3rem; margin-block-start: .3rem; }
+.lora-row select { flex: 1; min-inline-size: 0; }
+.lora-row button { padding: .25rem .55rem; font-size: .78rem; white-space: nowrap; }
+.conflict-fixes { display: flex; flex-wrap: wrap; gap: .25rem; margin-block-start: .3rem; }
+.conflict-fixes button { padding: .15rem .5rem; font-size: .75rem; background: #3a3020; border: 1px solid #b99a57; }
+@media (hover: hover) { .conflict-fixes button:hover { background: #4d3f25; } }
 .copy-primary {
   position: sticky;
   inset-block-end: -1.5rem;
@@ -412,6 +482,20 @@ input, select {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+.prompt-preview button {
+  display: block;
+  padding: .1rem .2rem;
+  margin: -.1rem -.2rem;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  white-space: inherit;
+  cursor: copy;
+}
+@media (hover: hover) { .prompt-preview button:hover { background: #ffffff12; } }
 .prompt-preview .negative { color: #f0a3b1; }
 .prompt-preview b { font-weight: 600; font-family: system-ui, sans-serif; }
 .group-toggle { display: flex; gap: .4rem; align-items: center; font-size: .8rem; color: #c9d2e2; }
@@ -463,7 +547,7 @@ input, select {
 
 /* ---------- 窄螢幕：上下排列 ---------- */
 @media (max-width: 1180px) {
-  .workspace { grid-template-columns: 12rem minmax(0, 1fr) 18rem; }
+  .workspace { --left-width: 12rem; grid-template-columns: var(--left-width) minmax(0, 1fr) clamp(280px, var(--tray-width, 18rem), calc(100vw - var(--left-width) - 420px)); }
   .database-summary { display: none; }
 }
 @media (max-width: 860px) {
@@ -471,6 +555,8 @@ input, select {
   .topbar { position: static; flex-wrap: wrap; block-size: auto; padding-block: .6rem; }
   .searchbox { order: 3; flex-basis: 100%; flex-wrap: wrap; }
   .workspace { grid-template-columns: 1fr; }
+  .workspace > .taglist { grid-area: auto; }
+  .tray-resizer { display: none; }
   .shelves, .taglist { position: static; max-block-size: none; border: 0; }
   .shelves { max-block-size: 45dvh; border-block-end: 1px solid var(--line); }
   .modal { grid-template-columns: 1fr; }

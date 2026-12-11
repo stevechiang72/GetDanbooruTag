@@ -122,3 +122,27 @@ def test_api_works_end_to_end_against_the_sqlite_store(tmp_path):
     assert duplicate.status_code == 409
     assert deleted.json()["active_id"] == first_id
     assert client.get("/api/tag-list").json() == {"tags": ["1girl", "blue_hair"]}
+
+
+def test_duplicating_a_list_copies_everything_and_leaves_the_original_alone(tmp_path):
+    store = SqliteStore(tmp_path / "app.sqlite3")
+    original = store.get_active_id()
+    for tag in ("long_hair", "smile", "blue_hair"):
+        store.add_tag(tag)
+    store.add_tag("lowres", "negative")
+    store.set_weights({"smile": 1.2})
+    store.set_trigger("sks, blue hair", ["blue_hair"])
+
+    copy = store.duplicate_list(original, "角色 A 副本")
+
+    assert store.get_active_id() == copy
+    assert store.get_tags() == ["long_hair", "smile", "blue_hair"]
+    assert store.get_tags_of(copy, "negative") == ["lowres"]
+    assert store.get_weights() == {"smile": 1.2}
+    assert store.get_trigger_of(copy) == ("sks, blue hair", {"blue_hair": False})
+    store.remove_tag("smile")
+    store.set_trigger("", [])
+    assert store.get_tags_of(original) == ["long_hair", "smile", "blue_hair"]
+    assert store.get_trigger_of(original) == ("sks, blue hair", {"blue_hair": False})
+    store.delete_list(original)
+    assert store.get_trigger_of(copy) == ("", {})
