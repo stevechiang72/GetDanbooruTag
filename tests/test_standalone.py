@@ -6,7 +6,13 @@ from fastapi.testclient import TestClient
 
 from backend.app.constants import DEFAULT_TAG_LIST_NAME
 from backend.app.sqlite_store import SqliteStore
-from backend.app.standalone import DATABASE_NAME, build_seed, create_standalone_app, prepare_database
+from backend.app.standalone import (
+    DATABASE_NAME,
+    build_seed,
+    create_standalone_app,
+    prepare_database,
+    refresh_tag_database,
+)
 from tests.test_tag_database import SimilarDownloader, make
 
 
@@ -72,17 +78,96 @@ def test_an_incomplete_database_cannot_become_a_seed(tmp_path):
         build_seed(store.database_path, tmp_path / "seed.sqlite3")
 
 
-def test_the_seed_is_copied_on_first_run_only(tmp_path):
-    seed = tmp_path / "seed.sqlite3"
-    seed.write_bytes(b"first")
+def test_the_seed_is_copied_on_first_run_and_the_same_seed_later_changes_nothing(source, tmp_path):
+    seed = tmp_path / "seed" / DATABASE_NAME
+    build_seed(source, seed)
     data = tmp_path / "data"
     data.mkdir()
 
     target = prepare_database(data, seed)
-    seed.write_bytes(b"second")
+    SqliteStore(target).add_tag("smile")
     prepare_database(data, seed)
 
-    assert target.read_bytes() == b"first"
+    assert SqliteStore(target).get_tags() == ["smile"]
+    assert refresh_tag_database(target, seed) is False
+
+
+def older_install(source, tmp_path):
+    """A user's database from an older version: its own data on top of an older snapshot of the seed."""
+    seed = tmp_path / "seed" / DATABASE_NAME
+    build_seed(source, seed)
+    data = tmp_path / "data"
+    data.mkdir()
+    target = prepare_database(data, seed)
+    user = SqliteStore(target)
+    user.add_tag("long_hair")
+    user.set_weights({"long_hair": 1.3})
+    user.set_trigger("sks, long hair", ["long_hair"])
+    user.create_list("服裝")
+    user.set_mapping("馬尾", "ponytail")
+    user.save_preset("mine", {"prefix": "best quality"})
+    user.record_recent("long_hair")
+    user.set_favorite("twintails", True)
+    with sqlite3.connect(target) as connection:
+        connection.execute("UPDATE tag_catalog_state SET value = '500.0' WHERE key = 'last_synced_at'")
+        connection.execute("DELETE FROM tag_catalog WHERE name = 'twintails'")  # the old snapshot lacked it
+        connection.execute("UPDATE tag_localizations SET chinese_name = '舊名' WHERE tag = 'long_hair'")
+        connection.execute("INSERT INTO tag_categories(tag, category) VALUES ('long_hair', 'stale')")
+    return seed, data, target
+
+
+def test_a_newer_seed_replaces_only_the_tag_data(source, tmp_path):
+    seed, data, target = older_install(source, tmp_path)
+    before = SqliteStore(target).export_backup()
+
+    assert refresh_tag_database(target, seed) is True
+    prepare_database(data, seed)  # and once is enough
+    # Nothing is written beside the bundled seed, which sits in the program's folder.
+    assert sorted(path.name for path in seed.parent.iterdir()) == [DATABASE_NAME]
+    with sqlite3.connect(f"{seed.as_uri()}?mode=ro", uri=True) as connection:
+        assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+
+    store = SqliteStore(target)
+    assert store.export_backup() == before  # lists, trigger words, mappings, presets, favorites, settings
+    assert store.recent_tags() == ["long_hair"]
+    assert rows(target, "tag_catalog") == rows(seed, "tag_catalog")
+    assert store.lookup_catalog(["twintails"])
+    assert store.get_localizations(["long_hair"])["long_hair"]["chinese_name"] == "長髮"
+    assert rows(target, "tag_categories") == 0
+    with sqlite3.connect(seed) as connection:
+        seed_time = connection.execute("SELECT value FROM tag_catalog_state WHERE key = 'last_synced_at'").fetchone()
+    assert store.get_catalog_state()["last_synced_at"] == seed_time[0]
+
+
+def test_chinese_search_keys_are_worked_out_again_after_the_update(source, tmp_path):
+    seed, data, target = older_install(source, tmp_path)
+    with sqlite3.connect(seed) as connection:
+        connection.execute("UPDATE tag_localizations SET chinese_key = ''")  # as a seed from before ADR 0019
+
+    assert refresh_tag_database(target, seed) is True
+    assert [item["name"] for item in SqliteStore(target).search_catalog("长发")][:1] == ["long_hair"]
+
+
+def test_an_older_seed_never_replaces_newer_tag_data(source, tmp_path):
+    seed, data, target = older_install(source, tmp_path)
+    with sqlite3.connect(seed) as connection:
+        connection.execute("UPDATE tag_catalog_state SET value = '100.0' WHERE key = 'last_synced_at'")
+
+    assert refresh_tag_database(target, seed) is False
+    assert not SqliteStore(target).lookup_catalog(["twintails"])
+
+
+def test_a_failed_update_keeps_the_old_data_and_still_opens(source, tmp_path):
+    seed, data, target = older_install(source, tmp_path)
+    with sqlite3.connect(seed) as connection:
+        connection.execute("DROP TABLE tag_catalog_implications")
+
+    assert prepare_database(data, seed) == target
+    store = SqliteStore(target)
+    assert store.get_catalog_state()["last_synced_at"] == "500.0"
+    assert not store.lookup_catalog(["twintails"])
+    assert store.get_tags() == []  # the list made last is active; the data is all still there
+    assert store.get_trigger_of(1) == ("sks, long hair", {"long_hair": False})  # it was picked before the trigger
 
 
 def test_the_standalone_app_answers_without_any_network_or_ai(source, tmp_path, monkeypatch):

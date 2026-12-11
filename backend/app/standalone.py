@@ -3,11 +3,13 @@
 The seed database is made from a developer's own database by keeping only the Tag Database tables
 (``SEED_TABLES``): tag lists, mappings, presets, settings and every cache are emptied, and nothing from
 Windows Credential Manager is ever read. On first run the seed is copied into the user's own data folder,
-which is separate from the full app's, so lists the user makes there survive later runs.
+which is separate from the full app's, so lists the user makes there survive later runs. A newer
+version's seed with newer Tag data replaces only the Tag Database tables there (ADR 0020).
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import sqlite3
@@ -19,7 +21,7 @@ from fastapi import FastAPI
 from .constants import DEFAULT_TAG_LIST_NAME
 from .main import create_app, serve_frontend
 from .memory import MemoryCredentialStore
-from .sqlite_store import SqliteStore
+from .sqlite_store import SqliteStore, refold_chinese
 from .tag_database import CATALOG_FORMAT, AiGate, LocalTagGateway, TagDatabaseService
 
 DATA_DIR_NAME = "DanbooruTagExplorerStandalone"
@@ -39,6 +41,10 @@ SEED_TABLES = frozenset({
 })
 # Catalog state the edition needs; sync bookkeeping such as a paused translation is dropped.
 SEED_STATE_KEYS = ("generation", "ready", "last_synced_at", "format")
+# Caches worked out from the old snapshot; they fill again from the new one.
+DERIVED_CACHES = ("tag_categories", "tag_stats")
+
+logger = logging.getLogger(__name__)
 
 
 class NoAiProvider:
@@ -127,6 +133,8 @@ def build_seed(source: Path, target: Path) -> dict[str, int]:
     vacuum = sqlite3.connect(target)
     try:
         vacuum.execute("VACUUM")
+        # A plain journal: reading a WAL file needs -shm/-wal files beside it, in the program's folder.
+        vacuum.execute("PRAGMA journal_mode=DELETE")
     finally:
         vacuum.close()
     with sqlite3.connect(target) as connection:
@@ -135,13 +143,84 @@ def build_seed(source: Path, target: Path) -> dict[str, int]:
 
 
 def prepare_database(data_dir: Path, seed: Path) -> Path:
-    """The user's database: the seed is copied there on first run only, never over an existing one."""
+    """The user's database: the seed is copied there on first run, and later only its Tag data (ADR 0020)."""
     target = data_dir / DATABASE_NAME
     if not target.exists():
         partial = target.with_suffix(".partial")
         shutil.copyfile(seed, partial)
         partial.replace(target)
+    else:
+        try:
+            refresh_tag_database(target, seed)
+        except Exception as error:  # the old Tag data still works; never stop the program over this
+            logger.error("Updating the Tag Database from the bundled one failed: %s", type(error).__name__)
     return target
+
+
+def _state(connection: sqlite3.Connection, schema: str) -> dict[str, str]:
+    return dict(connection.execute(f"SELECT key, value FROM {schema}.tag_catalog_state").fetchall())
+
+
+def _synced_at(state: dict[str, str]) -> float | None:
+    """When the snapshot was downloaded, in seconds since 1970 (stored as text by TagDatabaseService)."""
+    try:
+        return float(state["last_synced_at"])
+    except (KeyError, ValueError):
+        return None
+
+
+def _columns(connection: sqlite3.Connection, schema: str, table: str) -> list[str]:
+    return [row[1] for row in connection.execute(f'PRAGMA {schema}.table_info("{table}")')]
+
+
+def refresh_tag_database(target: Path, seed: Path) -> bool:
+    """Bring a newer seed's Tag data into the user's database; True when it did.
+
+    Only SEED_TABLES change, in one transaction, so lists, favorites, recent tags, trigger words,
+    mappings, presets and settings stay exactly as they were, and a failure leaves the old data.
+    Nothing happens when the seed is not newer, e.g. an older version of the program was started.
+    """
+    SqliteStore(target)  # bring the user's schema up to date first
+    connection = sqlite3.connect(target.resolve().as_uri(), uri=True, timeout=10)
+    try:
+        # immutable: the bundled seed never changes, so nothing is written beside it, even in a read-only folder.
+        connection.execute("ATTACH DATABASE ? AS seed", (f"{seed.resolve().as_uri()}?mode=ro&immutable=1",))
+        new, old = _state(connection, "seed"), _state(connection, "main")
+        new_time, old_time = _synced_at(new), _synced_at(old)
+        if new.get("ready") != "1" or new.get("format") != CATALOG_FORMAT or new_time is None:
+            return False
+        if old.get("format") == CATALOG_FORMAT and old_time is not None and new_time <= old_time:
+            return False
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            for table in sorted(SEED_TABLES - {"tag_catalog_state", "tag_localizations"}):
+                columns = [name for name in _columns(connection, "main", table) if name in _columns(connection, "seed", table)]
+                names = ", ".join(f'"{name}"' for name in columns)
+                connection.execute(f'DELETE FROM main."{table}"')
+                connection.execute(f'INSERT INTO main."{table}" ({names}) SELECT {names} FROM seed."{table}"')
+            # Chinese names: the seed's win, any the user has beyond them stay.
+            columns = [
+                name
+                for name in _columns(connection, "main", "tag_localizations")
+                if name in _columns(connection, "seed", "tag_localizations")
+            ]
+            names = ", ".join(f'"{name}"' for name in columns)
+            connection.execute(
+                f"INSERT OR REPLACE INTO main.tag_localizations ({names}) SELECT {names} FROM seed.tag_localizations"
+            )
+            connection.executemany(
+                "INSERT INTO main.tag_catalog_state(key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [(key, new[key]) for key in SEED_STATE_KEYS if key in new],
+            )
+            for table in DERIVED_CACHES:
+                connection.execute(f'DELETE FROM main."{table}"')
+            # A seed made before a folded column existed copies it empty; work the keys out here instead.
+            refold_chinese(connection)
+        logger.info("Tag Database updated from the bundled one: %s -> %s", old.get("last_synced_at"), new["last_synced_at"])
+        return True
+    finally:
+        connection.close()
 
 
 def create_standalone_app(database_path: Path, frontend_dir: Path) -> FastAPI:
