@@ -13,6 +13,7 @@ from contextlib import AbstractContextManager
 from typing import Any
 
 from .tag_group_pages import parse_tag_group_page
+from .zh_fold import fold
 from .tag_similarity import SIMILAR_TOKEN_POOL, SimilarityEvidence, name_tokens, rank_similar
 
 _CJK = re.compile(r"[぀-ヿ㐀-鿿豈-﫿]")
@@ -141,7 +142,7 @@ class CatalogStoreMixin:
     def save_catalog_other_names(self, names: Iterable[tuple[str, list[str]]], generation: int) -> int:
         """Other names (from Danbooru wiki pages) of tags in the catalog, stored normalized."""
         rows = [
-            (tag, normalize_name(other), generation, tag)
+            (tag, normalize_name(other), fold(normalize_name(other)), generation, tag)
             for tag, others in names
             for other in dict.fromkeys(others)
             if isinstance(other, str) and normalize_name(other)
@@ -149,9 +150,9 @@ class CatalogStoreMixin:
         with self._connect() as connection:
             before = connection.total_changes
             connection.executemany(
-                "INSERT INTO tag_catalog_other_names(tag, other_name, generation) "
-                "SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM tag_catalog WHERE name = ?) "
-                "ON CONFLICT(tag, other_name) DO UPDATE SET generation = excluded.generation",
+                "INSERT INTO tag_catalog_other_names(tag, other_name, name_key, generation) "
+                "SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM tag_catalog WHERE name = ?) "
+                "ON CONFLICT(tag, other_name) DO UPDATE SET generation = excluded.generation, name_key = excluded.name_key",
                 rows,
             )
             return connection.total_changes - before
@@ -266,10 +267,10 @@ class CatalogStoreMixin:
                 ).fetchone()
                 if row is None:
                     row = connection.execute(
-                        "SELECT m.tag AS name FROM (SELECT tag FROM tag_catalog_other_names WHERE other_name = ? "
-                        "UNION SELECT tag FROM tag_localizations WHERE chinese_name = ?) m "
+                        "SELECT m.tag AS name FROM (SELECT tag FROM tag_catalog_other_names WHERE name_key = ? "
+                        "UNION SELECT tag FROM tag_localizations WHERE chinese_key = ?) m "
                         "LEFT JOIN tag_catalog c ON c.name = m.tag ORDER BY COALESCE(c.post_count, 0) DESC LIMIT 1",
-                        (key, term.strip()),
+                        (fold(key), fold(term.strip())),
                     ).fetchone()
                 if row is not None:
                     found[term] = row["name"]
@@ -308,19 +309,19 @@ class CatalogStoreMixin:
             )
             take(
                 connection.execute(
-                    f"{select} WHERE c.name IN (SELECT tag FROM tag_catalog_other_names WHERE other_name = ? "
-                    "UNION SELECT tag FROM tag_localizations WHERE chinese_name = ?) ORDER BY c.post_count DESC",
-                    (key, raw),
+                    f"{select} WHERE c.name IN (SELECT tag FROM tag_catalog_other_names WHERE name_key = ? "
+                    "UNION SELECT tag FROM tag_localizations WHERE chinese_key = ?) ORDER BY c.post_count DESC",
+                    (fold(key), fold(raw)),
                 ).fetchall(),
                 _SOURCE_OTHER,
             )
             if _CJK.search(raw):
-                pattern = f"%{_escape_like(key)}%"
-                raw_pattern = f"%{_escape_like(raw)}%"
+                pattern = f"%{_escape_like(fold(key))}%"
+                raw_pattern = f"%{_escape_like(fold(raw))}%"
                 take(
                     connection.execute(
-                        f"{select} WHERE c.name IN (SELECT tag FROM tag_catalog_other_names WHERE other_name LIKE ? ESCAPE '\\' "
-                        "UNION SELECT tag FROM tag_localizations WHERE chinese_name LIKE ? ESCAPE '\\') "
+                        f"{select} WHERE c.name IN (SELECT tag FROM tag_catalog_other_names WHERE name_key LIKE ? ESCAPE '\\' "
+                        "UNION SELECT tag FROM tag_localizations WHERE chinese_key LIKE ? ESCAPE '\\') "
                         "ORDER BY c.post_count DESC LIMIT ?",
                         (pattern, raw_pattern, limit),
                     ).fetchall(),

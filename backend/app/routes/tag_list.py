@@ -37,6 +37,7 @@ from ..prompt_rules import find_conflicts
 from ..protocols import LocalizationStore, MappingStore, PersonalTagStore, TagGateway, TagListStore
 from ..tag_groups import CATALOG, classify
 from ..trigger_words import resolve
+from ..zh_fold import fold
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +46,7 @@ _CURATED_NAMES = {name: chinese for tags in CATALOG.values() for name, chinese i
 # The other way round, for LoRA Trigger Words typed in the curated Chinese of a tag with no cached name (ADR 0018).
 _CURATED_TAGS: dict[str, str] = {}
 for _name, _chinese in _CURATED_NAMES.items():
-    _CURATED_TAGS.setdefault(_chinese, _name)
+    _CURATED_TAGS.setdefault(fold(_chinese), _name)
 
 
 def register(
@@ -61,7 +62,7 @@ def register(
 ) -> None:
     def catalog_terms(terms: list[str]) -> dict[str, str]:
         """Exact names from the Tag Database (what the chips show first), else the curated Chinese."""
-        found = {term: _CURATED_TAGS[term.strip()] for term in terms if term.strip() in _CURATED_TAGS}
+        found = {term: _CURATED_TAGS[fold(term.strip())] for term in terms if fold(term.strip()) in _CURATED_TAGS}
         if resolve_terms is not None:
             found.update(resolve_terms(terms))
         return found

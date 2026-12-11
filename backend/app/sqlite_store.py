@@ -13,6 +13,7 @@ from typing import Any
 from . import backup
 from .catalog_store import CatalogStoreMixin, migrate_tag_database, migrate_tag_similarity
 from .trigger_words import plan_links
+from .zh_fold import fold
 from .constants import DEFAULT_OPENROUTER_MODEL, DEFAULT_TAG_LIST_NAME, RECENT_TAG_LIMIT
 from .errors import DuplicateListName
 
@@ -148,6 +149,11 @@ class SqliteStore(CatalogStoreMixin):
             "CREATE TABLE IF NOT EXISTS tag_list_trigger_links ("
             "list_id INTEGER NOT NULL, tag TEXT NOT NULL, added INTEGER NOT NULL, PRIMARY KEY (list_id, tag))"
         )
+
+    @staticmethod
+    def _migration_7_chinese_fold(connection: sqlite3.Connection) -> None:
+        # Traditional and Simplified compare as one (ADR 0019): a folded copy of each Chinese and other name.
+        refold_chinese(connection)
 
     @staticmethod
     def _migration_2_tag_stats(connection: sqlite3.Connection) -> None:
@@ -503,6 +509,7 @@ class SqliteStore(CatalogStoreMixin):
             (
                 item["name"],
                 item["chinese_name"],
+                fold(item["chinese_name"]),
                 item.get("description", ""),
                 provider,
                 model,
@@ -515,10 +522,11 @@ class SqliteStore(CatalogStoreMixin):
         with self._connect() as connection:
             connection.executemany(
                 """
-                INSERT INTO tag_localizations(tag, chinese_name, description, provider, model)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO tag_localizations(tag, chinese_name, chinese_key, description, provider, model)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(tag) DO UPDATE SET
                     chinese_name=excluded.chinese_name,
+                    chinese_key=excluded.chinese_key,
                     description=excluded.description,
                     provider=excluded.provider,
                     model=excluded.model,
@@ -660,6 +668,20 @@ class SqliteStore(CatalogStoreMixin):
         return plan["summary"]
 
 
+def refold_chinese(connection: sqlite3.Connection) -> None:
+    """(Re)compute the folded Chinese keys (ADR 0019); also used after Tag data is copied in from elsewhere."""
+    connection.create_function("zh_fold", 1, fold, deterministic=True)
+    for table, column, source in (
+        ("tag_localizations", "chinese_key", "chinese_name"),
+        ("tag_catalog_other_names", "name_key", "other_name"),
+    ):
+        columns = {row[1] for row in connection.execute(f"PRAGMA main.table_info({table})")}
+        if column not in columns:
+            connection.execute(f"ALTER TABLE main.{table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+        connection.execute(f"UPDATE main.{table} SET {column} = zh_fold({source})")
+        connection.execute(f"CREATE INDEX IF NOT EXISTS main.{table}_by_{column} ON {table}({column})")
+
+
 SqliteStore.MIGRATIONS = [
     SqliteStore._migration_1_baseline,
     SqliteStore._migration_2_tag_stats,
@@ -667,4 +689,5 @@ SqliteStore.MIGRATIONS = [
     SqliteStore._migration_4_tag_similarity,
     SqliteStore._migration_5_personal_tags,
     SqliteStore._migration_6_trigger_words,
+    SqliteStore._migration_7_chinese_fold,
 ]

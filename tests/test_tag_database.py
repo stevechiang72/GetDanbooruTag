@@ -136,7 +136,7 @@ def test_local_search_ranks_exact_alias_other_names_and_prefixes(tmp_path):
     assert names("long hair")[0] == "long_hair"
     assert names("long_hairs") == ["long_hair"]
     assert names("長髮") == ["long_hair", "very_long_hair"]  # other name, then a Chinese name containing it
-    assert names("长发") == ["long_hair"]
+    assert names("长发") == ["long_hair", "very_long_hair"]  # Simplified finds the Traditional names too (ADR 0019)
     assert names("初音") == ["hatsune_miku"]
     assert names("miku") == ["hatsune_miku"]
     assert names("long") == ["long_hair", "longcat", "very_long_hair"]  # name prefix by post count, then word prefix
