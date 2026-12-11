@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .constants import DEFAULT_OPENROUTER_MODEL, DEFAULT_TAG_LIST_NAME
+from .constants import DEFAULT_OPENROUTER_MODEL, DEFAULT_TAG_LIST_NAME, RECENT_TAG_LIMIT
 
 
 class MemoryTagListStore:
@@ -101,6 +101,30 @@ class MemoryTagListStore:
 
     def set_active(self, list_id: int) -> None:
         self._active = list_id
+
+
+class MemoryPersonalTagStore:
+    def __init__(self) -> None:
+        self._recent: list[str] = []
+        self._favorites: list[str] = []
+
+    def recent_tags(self) -> list[str]:
+        return list(self._recent)
+
+    def record_recent(self, tag: str) -> None:
+        self._recent = [tag, *(item for item in self._recent if item != tag)][:RECENT_TAG_LIMIT]
+
+    def clear_recent(self) -> None:
+        self._recent = []
+
+    def favorite_tags(self) -> list[str]:
+        return list(self._favorites)
+
+    def set_favorite(self, tag: str, favorite: bool) -> None:
+        if favorite and tag not in self._favorites:
+            self._favorites.insert(0, tag)
+        elif not favorite and tag in self._favorites:
+            self._favorites.remove(tag)
 
 
 class MemoryPresetStore:

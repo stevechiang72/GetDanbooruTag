@@ -29,6 +29,8 @@ def source(tmp_path):
     store.save_localizations([{"name": "long_hair", "chinese_name": "長髮", "description": "長頭髮"}], provider="openrouter", model="m")
     store.set_catalog_state({"translation_paused": "1"})
     store.record_translation_misses(["twintails"])
+    store.record_recent("long_hair")
+    store.set_favorite("long_hair", True)
     return store.database_path
 
 
@@ -43,7 +45,15 @@ def test_the_seed_keeps_the_tag_database_and_nothing_personal(source, tmp_path):
     assert counts["localizations"] == 1
     for table in ("tag_catalog_group_members", "tag_catalog_implications", "tag_catalog_tokens"):
         assert rows(seed, table) == rows(source, table) > 0
-    for table in ("tag_list_items", "local_mapping", "prompt_presets", "settings", "tag_translation_misses"):
+    for table in (
+        "tag_list_items",
+        "local_mapping",
+        "prompt_presets",
+        "settings",
+        "tag_translation_misses",
+        "recent_tags",
+        "favorite_tags",
+    ):
         assert rows(seed, table) == 0, table
     with sqlite3.connect(seed) as connection:
         assert connection.execute("SELECT name, is_active FROM tag_lists").fetchall() == [(DEFAULT_TAG_LIST_NAME, 1)]
@@ -109,6 +119,12 @@ def test_the_standalone_app_answers_without_any_network_or_ai(source, tmp_path, 
     assert localized["missing_tags"] == ["twintails"]
 
     assert client.post("/api/tag-list/items", json={"tag": "twintails"}).status_code == 200
+    # Recent and Favorite Tags are kept in the edition's own database (ADR 0016), not in memory.
+    client.put("/api/my-tags/favorites", json={"tag": "twintails", "favorite": True})
+    reopened = TestClient(
+        create_standalone_app(data / DATABASE_NAME, tmp_path / "no-frontend"), base_url="http://127.0.0.1"
+    ).get("/api/my-tags").json()
+    assert reopened["recent"] == ["twintails"] and reopened["favorites"] == ["twintails"]
     assert client.get("/api/tag-list/analysis").json()["tags"][0]["name"] == "twintails"
     assert "twintails" in client.get("/api/tag-list/export", params={"format": "prompt", "group": "true"}).json()["text"]
     assert client.get("/api/prompts").status_code == 200

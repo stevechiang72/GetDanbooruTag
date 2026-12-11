@@ -22,6 +22,7 @@ from .memory import (  # noqa: F401
     MemoryCredentialStore,
     MemoryLocalizationStore,
     MemoryMappingStore,
+    MemoryPersonalTagStore,
     MemoryPresetStore,
     MemorySettingsStore,
     MemoryTagListStore,
@@ -33,6 +34,7 @@ from .protocols import (  # noqa: F401
     CredentialStore,
     LocalizationStore,
     MappingStore,
+    PersonalTagStore,
     PresetStore,
     SettingsStore,
     TagGateway,
@@ -54,6 +56,7 @@ def create_app(
     category_store: CategoryStore | None = None,
     preset_store: PresetStore | None = None,
     backup_store: BackupStore | None = None,
+    personal_tag_store: PersonalTagStore | None = None,
     tag_database_service: TagDatabaseService | None = None,
     standalone: bool = False,
 ) -> FastAPI:
@@ -66,6 +69,7 @@ def create_app(
     localization_store = localization_store or MemoryLocalizationStore()
     category_store = category_store or MemoryCategoryStore()
     preset_store = preset_store or MemoryPresetStore()
+    personal_tag_store = personal_tag_store or MemoryPersonalTagStore()
     exporter = ListExporter(danbooru_gateway, category_store, tag_list_store)
 
     search.register(
@@ -77,9 +81,16 @@ def create_app(
         settings_store=settings_store,
         similar_tags=tag_database_service.similar_tags if tag_database_service else None,
         tag_browser=tag_database_service,
+        personal_tags=personal_tag_store,
         allow_ai=not standalone,
     )
-    tag_list.register(app, tag_list_store=tag_list_store, exporter=exporter, localization_store=localization_store)
+    tag_list.register(
+        app,
+        tag_list_store=tag_list_store,
+        exporter=exporter,
+        localization_store=localization_store,
+        personal_tags=personal_tag_store,
+    )
     tag_lists.register(app, tag_list_store=tag_list_store, exporter=exporter)
     prompts.register(app, tag_list_store=tag_list_store, preset_store=preset_store, exporter=exporter)
     tag_database.register(app, service=tag_database_service, standalone=standalone)
@@ -126,6 +137,7 @@ def create_default_app() -> FastAPI:
         category_store=store,
         preset_store=store,
         backup_store=store,
+        personal_tag_store=store,
     )
 
     @asynccontextmanager

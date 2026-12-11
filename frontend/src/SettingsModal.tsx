@@ -11,7 +11,8 @@ const KEY_LABELS: Record<KeyProvider, { title: string; hint: string }> = {
 
 type RestoreSummary = {
   applied: boolean;
-  added: { mappings: string[]; tag_lists: string[]; prompt_presets: string[] };
+  /** favorite_tags：收藏（ADR 0016），只會新增、不會衝突。 */
+  added: { mappings: string[]; tag_lists: string[]; prompt_presets: string[]; favorite_tags?: string[] };
   conflicts: { mappings: string[]; tag_lists: string[]; prompt_presets: string[] };
   unchanged: number;
 };
@@ -29,10 +30,11 @@ type Props = {
 function describeRestore(summary: RestoreSummary): string {
   const added = summary.added;
   const conflicts = summary.conflicts;
-  const addedCount = added.mappings.length + added.tag_lists.length + added.prompt_presets.length;
+  const favorites = added.favorite_tags?.length ?? 0;
+  const addedCount = added.mappings.length + added.tag_lists.length + added.prompt_presets.length + favorites;
   const conflictCount = conflicts.mappings.length + conflicts.tag_lists.length + conflicts.prompt_presets.length;
   const lines = [
-    `將新增：本機對應 ${added.mappings.length} 筆、Tag 清單 ${added.tag_lists.length} 組、Prompt 預設 ${added.prompt_presets.length} 個。`,
+    `將新增：本機對應 ${added.mappings.length} 筆、Tag 清單 ${added.tag_lists.length} 組、Prompt 預設 ${added.prompt_presets.length} 個、收藏 ${favorites} 個。`,
   ];
   if (added.tag_lists.length) lines.push(`新增的清單：${added.tag_lists.join("、")}`);
   if (conflictCount) {

@@ -1,8 +1,13 @@
 import { groupHue, groupLabel } from "./groups";
 import type { Shelf, TagGroup } from "./types";
 
-/** 目前在看的位置：所有常用 Tag、某分類的常用 Tag，或一個 Danbooru Tag 群組頁。 */
-export type Place = { kind: "home" } | { kind: "curated"; group: string } | { kind: "page"; id: string; label: string };
+/** 目前在看的位置：所有常用 Tag、最近用過、我的收藏、某分類的常用 Tag，或一個 Danbooru Tag 群組頁。 */
+export type Place =
+  | { kind: "home" }
+  | { kind: "recent" }
+  | { kind: "favorites" }
+  | { kind: "curated"; group: string }
+  | { kind: "page"; id: string; label: string };
 
 export function samePlace(a: Place, b: Place): boolean {
   if (a.kind !== b.kind) return false;
@@ -16,18 +21,30 @@ type Props = {
   groups: TagGroup[];
   ready: boolean;
   place: Place | null;
+  /** 最近用過與收藏的數量。 */
+  counts: { recent: number; favorites: number };
   onPick: (place: Place) => void;
 };
 
 /** 左側書架：一個分類展開後列出它的常用 Tag 與 Danbooru 的 Tag 群組頁，點一下就在中間列出全部 Tag。 */
-export function BrowserNav({ shelves, groups, ready, place, onPick }: Props) {
+export function BrowserNav({ shelves, groups, ready, place, counts, onPick }: Props) {
   const current = (candidate: Place) => (place && samePlace(place, candidate) ? "page" : undefined);
   const home: Place = { kind: "home" };
+  const recent: Place = { kind: "recent" };
+  const favorites: Place = { kind: "favorites" };
   return (
     <nav className="shelves" aria-label="Tag 分類">
       <button type="button" className="shelf-home" aria-current={current(home)} onClick={() => onPick(home)}>
-        ★ 常用 Tag 總覽
+        常用 Tag 總覽
       </button>
+      <div className="shelf-mine">
+        <button type="button" className="shelf-home" aria-current={current(recent)} onClick={() => onPick(recent)}>
+          最近用過 <small>{counts.recent}</small>
+        </button>
+        <button type="button" className="shelf-home" aria-current={current(favorites)} onClick={() => onPick(favorites)}>
+          ★ 我的收藏 <small>{counts.favorites}</small>
+        </button>
+      </div>
       {shelves.map(shelf => {
         const open = Boolean(
           place &&

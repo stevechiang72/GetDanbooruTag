@@ -12,7 +12,7 @@ from typing import Any
 
 from . import backup
 from .catalog_store import CatalogStoreMixin, migrate_tag_database, migrate_tag_similarity
-from .constants import DEFAULT_OPENROUTER_MODEL, DEFAULT_TAG_LIST_NAME
+from .constants import DEFAULT_OPENROUTER_MODEL, DEFAULT_TAG_LIST_NAME, RECENT_TAG_LIMIT
 from .errors import DuplicateListName
 
 
@@ -130,6 +130,12 @@ class SqliteStore(CatalogStoreMixin):
     def _migration_4_tag_similarity(connection: sqlite3.Connection) -> None:
         # Local Similar Tags (ADR 0013): implications, tag group pages and name words.
         migrate_tag_similarity(connection)
+
+    @staticmethod
+    def _migration_5_personal_tags(connection: sqlite3.Connection) -> None:
+        # Recent Tags and Favorite Tags (ADR 0016); the numbers only order them, newest highest.
+        connection.execute("CREATE TABLE IF NOT EXISTS recent_tags (tag TEXT PRIMARY KEY, used_at INTEGER NOT NULL)")
+        connection.execute("CREATE TABLE IF NOT EXISTS favorite_tags (tag TEXT PRIMARY KEY, added_at INTEGER NOT NULL)")
 
     @staticmethod
     def _migration_2_tag_stats(connection: sqlite3.Connection) -> None:
@@ -473,6 +479,47 @@ class SqliteStore(CatalogStoreMixin):
                 categories.items(),
             )
 
+    def recent_tags(self) -> list[str]:
+        with self._connect() as connection:
+            rows = connection.execute("SELECT tag FROM recent_tags ORDER BY used_at DESC").fetchall()
+        return [row["tag"] for row in rows]
+
+    def record_recent(self, tag: str) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                "INSERT INTO recent_tags(tag, used_at) VALUES (?, (SELECT COALESCE(MAX(used_at), 0) + 1 FROM recent_tags)) "
+                "ON CONFLICT(tag) DO UPDATE SET used_at = excluded.used_at",
+                (tag,),
+            )
+            connection.execute(
+                "DELETE FROM recent_tags WHERE tag NOT IN (SELECT tag FROM recent_tags ORDER BY used_at DESC LIMIT ?)",
+                (RECENT_TAG_LIMIT,),
+            )
+
+    def clear_recent(self) -> None:
+        with self._connect() as connection:
+            connection.execute("DELETE FROM recent_tags")
+
+    def favorite_tags(self) -> list[str]:
+        with self._connect() as connection:
+            return self._favorites(connection)
+
+    @staticmethod
+    def _favorites(connection: sqlite3.Connection) -> list[str]:
+        rows = connection.execute("SELECT tag FROM favorite_tags ORDER BY added_at DESC").fetchall()
+        return [row["tag"] for row in rows]
+
+    def set_favorite(self, tag: str, favorite: bool) -> None:
+        with self._connect() as connection:
+            if favorite:
+                connection.execute(
+                    "INSERT OR IGNORE INTO favorite_tags(tag, added_at) "
+                    "VALUES (?, (SELECT COALESCE(MAX(added_at), 0) + 1 FROM favorite_tags))",
+                    (tag,),
+                )
+            else:
+                connection.execute("DELETE FROM favorite_tags WHERE tag = ?", (tag,))
+
     def export_backup(self) -> dict[str, Any]:
         with self._connect() as connection:
             mappings = connection.execute("SELECT chinese_query, tag FROM local_mapping ORDER BY chinese_query").fetchall()
@@ -488,6 +535,7 @@ class SqliteStore(CatalogStoreMixin):
             ]
             active_tags = self._tags_of(connection, self._active_list_id(connection))
             presets = connection.execute("SELECT name, options FROM prompt_presets ORDER BY name").fetchall()
+            favorites = self._favorites(connection)
         return {
             "version": backup.BACKUP_VERSION,
             "settings": self.get(),
@@ -495,6 +543,7 @@ class SqliteStore(CatalogStoreMixin):
             "tag_lists": tag_lists,
             "prompt_presets": [{"name": row["name"], "options": json.loads(row["options"])} for row in presets],
             "local_mappings": [dict(row) for row in mappings],
+            "favorite_tags": favorites,
         }
 
     def restore_backup(self, data: Any, *, apply: bool) -> dict[str, Any]:
@@ -528,6 +577,12 @@ class SqliteStore(CatalogStoreMixin):
                     "INSERT INTO prompt_presets(name, options) VALUES (?, ?)",
                     [(name, json.dumps(options, ensure_ascii=False)) for name, options in additions["prompt_presets"].items()],
                 )
+                # Restored favorites go behind the current ones, keeping their own newest-first order.
+                oldest = connection.execute("SELECT COALESCE(MIN(added_at), 1) FROM favorite_tags").fetchone()[0]
+                connection.executemany(
+                    "INSERT OR IGNORE INTO favorite_tags(tag, added_at) VALUES (?, ?)",
+                    [(tag, oldest - 1 - index) for index, tag in enumerate(additions["favorite_tags"])],
+                )
         return plan["summary"]
 
 
@@ -536,4 +591,5 @@ SqliteStore.MIGRATIONS = [
     SqliteStore._migration_2_tag_stats,
     SqliteStore._migration_3_tag_database,
     SqliteStore._migration_4_tag_similarity,
+    SqliteStore._migration_5_personal_tags,
 ]

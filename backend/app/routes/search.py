@@ -9,17 +9,21 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query
 
 from ..constants import (
+    CATEGORY_LOOKUP_BATCH_SIZE,
     LOCALIZATION_BATCH_SIZE,
     LOCALIZATION_REQUEST_LIMIT,
     LOCALIZATION_WARNING,
+    RECENT_TAG_LIMIT,
     TRANSLATION_BATCH_SIZES,
 )
 from ..http_helpers import ask_ai, danbooru_required, selected_provider
 from ..models import (
     DescribeRequest,
+    FavoriteRequest,
     LocalizationsRequest,
     LocalizationsResponse,
     MappingRequest,
+    MyTagsResponse,
     RelatedTagsRequest,
     SearchRequest,
     SearchResponse,
@@ -29,9 +33,17 @@ from ..models import (
     TagBrowserResponse,
     TagGroupsResponse,
 )
-from ..errors import RelatedTagsOffline, SimilarTagsUnavailable
+from ..errors import DanbooruUnavailable, RelatedTagsOffline, SimilarTagsUnavailable
 from ..localization import accepted_localizations
-from ..protocols import AiProvider, LocalizationStore, MappingStore, SettingsStore, TagBrowser, TagGateway
+from ..protocols import (
+    AiProvider,
+    LocalizationStore,
+    MappingStore,
+    PersonalTagStore,
+    SettingsStore,
+    TagBrowser,
+    TagGateway,
+)
 from ..tag_browser import PAGE_LABELS, SHELVES
 from ..tag_groups import BROWSABLE_GROUPS, CATALOG, GROUPS, classify
 
@@ -60,6 +72,7 @@ def register(
     settings_store: SettingsStore,
     similar_tags: Callable[[str], list[dict[str, Any]]] | None = None,
     tag_browser: TagBrowser | None = None,
+    personal_tags: PersonalTagStore | None = None,
     allow_ai: bool = True,
 ) -> None:
     """allow_ai is False in the standalone edition (ADR 0015): no AI fallback, scene description or translation."""
@@ -260,6 +273,54 @@ def register(
         return SearchResponse(
             candidates=[{**candidate, "group": group} for candidate in enriched], localization_pending=pending
         )
+
+    def my_tags_state() -> MyTagsResponse:
+        assert personal_tags is not None
+        return MyTagsResponse(
+            recent=personal_tags.recent_tags(), favorites=personal_tags.favorite_tags(), recent_limit=RECENT_TAG_LIMIT
+        )
+
+    @app.get("/api/my-tags", response_model=MyTagsResponse)
+    def my_tags() -> MyTagsResponse:
+        """Names of the Recent Tags and Favorite Tags (ADR 0016), for the left column and the tray's ★."""
+        if personal_tags is None:
+            raise HTTPException(status_code=404, detail="沒有最近用過與收藏。")
+        return my_tags_state()
+
+    @app.get("/api/my-tags/{kind}/tags", response_model=SearchResponse)
+    def my_tags_candidates(kind: str) -> SearchResponse:
+        """Recent or Favorite Tags as chips, newest first.
+
+        A stored tag is never dropped here: one the Tag Database or Danbooru cannot confirm (or any tag while
+        Danbooru is down) is still listed, classified by name, so the user can still pick or unfavorite it.
+        """
+        if personal_tags is None or kind not in ("recent", "favorites"):
+            raise HTTPException(status_code=404, detail="沒有這個頁面。")
+        names = personal_tags.recent_tags() if kind == "recent" else personal_tags.favorite_tags()
+        found: dict[str, dict[str, Any]] = {}
+        try:
+            for start in range(0, len(names), CATEGORY_LOOKUP_BATCH_SIZE):
+                for tag in danbooru_gateway.verify_tags(names[start : start + CATEGORY_LOOKUP_BATCH_SIZE]):
+                    found[tag["name"]] = tag
+        except DanbooruUnavailable as error:
+            logger.error("Danbooru request failed: %s", type(error).__name__)
+        candidates = [{**found.get(name, {}), "name": name, "source": kind} for name in names]
+        enriched, pending = attach_cached_chinese(candidates)
+        return SearchResponse(candidates=_with_groups(enriched), localization_pending=pending)
+
+    @app.put("/api/my-tags/favorites", response_model=MyTagsResponse)
+    def set_favorite(request: FavoriteRequest) -> MyTagsResponse:
+        if personal_tags is None:
+            raise HTTPException(status_code=404, detail="沒有收藏。")
+        personal_tags.set_favorite(request.tag, request.favorite)
+        return my_tags_state()
+
+    @app.delete("/api/my-tags/recent", response_model=MyTagsResponse)
+    def clear_recent() -> MyTagsResponse:
+        if personal_tags is None:
+            raise HTTPException(status_code=404, detail="沒有最近用過。")
+        personal_tags.clear_recent()
+        return my_tags_state()
 
     @app.post("/api/localizations", response_model=LocalizationsResponse)
     def localize_tags(request: LocalizationsRequest) -> LocalizationsResponse:

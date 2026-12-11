@@ -91,6 +91,24 @@ class TagListStore(Protocol):
     def set_active(self, list_id: int) -> None: ...
 
 
+class PersonalTagStore(Protocol):
+    """Recent Tags and Favorite Tags (ADR 0016): shared by every Tag list, newest first."""
+
+    def recent_tags(self) -> list[str]: ...
+
+    def record_recent(self, tag: str) -> None:
+        """Put the tag at the front of Recent Tags, keeping only the newest RECENT_TAG_LIMIT."""
+        ...
+
+    def clear_recent(self) -> None: ...
+
+    def favorite_tags(self) -> list[str]: ...
+
+    def set_favorite(self, tag: str, favorite: bool) -> None:
+        """Add the tag as the newest favorite, or take it out; doing it twice changes nothing."""
+        ...
+
+
 class PresetStore(Protocol):
     def list_presets(self) -> dict[str, dict[str, Any]]: ...
 

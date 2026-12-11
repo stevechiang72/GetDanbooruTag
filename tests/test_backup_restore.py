@@ -74,7 +74,7 @@ def test_restore_into_the_same_database_changes_nothing(tmp_path):
 
     result = client.post("/api/backup/restore", json={"data": exported, "apply": True}).json()
 
-    assert result["added"] == {"mappings": [], "tag_lists": [], "prompt_presets": []}
+    assert result["added"] == {"mappings": [], "tag_lists": [], "prompt_presets": [], "favorite_tags": []}
     assert result["conflicts"] == {"mappings": [], "tag_lists": [], "prompt_presets": []}
     assert client.get("/api/backup").json()["data"] == exported
 

@@ -29,7 +29,7 @@ from ..models import (
 )
 from ..png_prompt import extract_prompts, parse_prompt_tags, read_png_text_chunks
 from ..prompt_rules import find_conflicts
-from ..protocols import LocalizationStore, TagListStore
+from ..protocols import LocalizationStore, PersonalTagStore, TagListStore
 from ..tag_groups import CATALOG, classify
 
 # The curated short names stand in for tags without a cached Chinese name.
@@ -42,6 +42,7 @@ def register(
     tag_list_store: TagListStore,
     exporter: ListExporter,
     localization_store: LocalizationStore | None = None,
+    personal_tags: PersonalTagStore | None = None,
 ) -> None:
     @app.get("/api/tag-list", response_model=TagListResponse)
     def get_tag_list() -> TagListResponse:
@@ -55,6 +56,9 @@ def register(
     def add_tag_to_list(request: AddTagRequest) -> ActiveListResponse:
         """Append one tag to a section of the active list and return the whole list's state."""
         tag_list_store.add_tag(request.tag, request.section)
+        # Only a tag the user picked counts as used: not clearing, undo, imports or restores (ADR 0016).
+        if personal_tags is not None:
+            personal_tags.record_recent(request.tag)
         return ActiveListResponse(
             tags=tag_list_store.get_tags("positive"),
             negative_tags=tag_list_store.get_tags("negative"),

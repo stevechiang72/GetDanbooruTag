@@ -85,6 +85,9 @@ type Props = {
   onMove: (tag: string, before: string | null) => void;
   onShowNext: (tag: string) => void;
   canShowNext: boolean;
+  /** 收藏的 Tag（ADR 0016）與切換收藏。 */
+  favorites: Set<string>;
+  onFavorite: (tag: string, favorite: boolean) => void;
   onWeights: (weights: Record<string, number>) => void;
   reload: () => Promise<void>;
   setMessage: (message: string) => void;
@@ -176,6 +179,8 @@ export function TagListPanel({
   onMove,
   onShowNext,
   canShowNext,
+  favorites,
+  onFavorite,
   onWeights,
   reload,
   setMessage,
@@ -556,6 +561,16 @@ export function TagListPanel({
                   ≈
                 </button>
               )}
+              <button
+                type="button"
+                className="pick-favorite"
+                title={favorites.has(tag) ? "已收藏；點一下取消" : "加入收藏（左側「我的收藏」）"}
+                aria-label={`收藏 ${tag}`}
+                aria-pressed={favorites.has(tag)}
+                onClick={() => onFavorite(tag, !favorites.has(tag))}
+              >
+                {favorites.has(tag) ? "★" : "☆"}
+              </button>
             </span>
           </span>
         );

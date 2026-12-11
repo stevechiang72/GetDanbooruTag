@@ -73,7 +73,12 @@ def normalize(data: Any) -> dict[str, Any]:
             raise ValueError("備份檔的「Prompt 預設」格式不正確。")
         presets.setdefault(name.strip(), options)
 
-    return {"mappings": mappings, "tag_lists": lists, "prompt_presets": presets}
+    # Favorite Tags (ADR 0016); backups made before them have none. Recent Tags are history and never backed up.
+    favorites = _strings(data.get("favorite_tags", []), "收藏")
+    if any(len(tag) > NAME_LIMIT for tag in favorites):
+        raise ValueError("備份檔的「收藏」格式不正確。")
+
+    return {"mappings": mappings, "tag_lists": lists, "prompt_presets": presets, "favorite_tags": favorites}
 
 
 def _is_empty_list(content: dict[str, Any]) -> bool:
@@ -91,6 +96,9 @@ def plan_restore(current: dict[str, Any], data: Any) -> dict[str, Any]:
     additions: dict[str, Any] = {"mappings": {}, "tag_lists": {}, "prompt_presets": {}}
     conflicts: dict[str, list[str]] = {"mappings": [], "tag_lists": [], "prompt_presets": []}
     unchanged = 0
+    # Favorites are a set: one the user already has is unchanged, any other is added; they never conflict.
+    additions["favorite_tags"] = [tag for tag in incoming["favorite_tags"] if tag not in existing["favorite_tags"]]
+    unchanged += len(incoming["favorite_tags"]) - len(additions["favorite_tags"])
     for kind in ("mappings", "tag_lists", "prompt_presets"):
         for key, value in incoming[kind].items():
             if key not in existing[kind]:
@@ -108,6 +116,7 @@ def plan_restore(current: dict[str, Any], data: Any) -> dict[str, Any]:
             "mappings": list(additions["mappings"]),
             "tag_lists": list(additions["tag_lists"]),
             "prompt_presets": list(additions["prompt_presets"]),
+            "favorite_tags": additions["favorite_tags"],
         },
         "conflicts": conflicts,
         "unchanged": unchanged,

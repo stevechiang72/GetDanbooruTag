@@ -106,6 +106,24 @@ class AddTagRequest(BaseModel):
         return value.strip().lower().replace(" ", "_") if isinstance(value, str) else value
 
 
+class FavoriteRequest(BaseModel):
+    tag: str = Field(min_length=1, max_length=200)
+    favorite: bool
+
+    @field_validator("tag", mode="before")
+    @classmethod
+    def normalize_tag(cls, value: Any) -> Any:
+        return value.strip().lower().replace(" ", "_") if isinstance(value, str) else value
+
+
+class MyTagsResponse(BaseModel):
+    """Recent Tags and Favorite Tags (ADR 0016), newest first; recent_limit is how many Recent Tags are kept."""
+
+    recent: list[str]
+    favorites: list[str]
+    recent_limit: int
+
+
 class RemoveTagRequest(BaseModel):
     tag: str = Field(min_length=1, max_length=200)
 

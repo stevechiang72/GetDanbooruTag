@@ -7,18 +7,20 @@ export function compactCount(count: number): string {
   return String(count);
 }
 
-function chipTitle(item: Candidate, state: Section | null): string {
+function chipTitle(item: Candidate, state: Section | null, action?: (state: Section | null) => string): string {
   const lines = [item.name];
   if (item.description?.trim()) lines.push(item.description.trim());
   if (item.similarity_reason) lines.push(`依據：${item.similarity_reason}`);
   if (item.source === "ai_inference") lines.push("AI 推測的候補（已確認是現存的 Danbooru Tag）");
   if (item.chinese_name && item.localization_source !== "catalog") lines.push("中文為 AI 翻譯");
   lines.push(
-    state === "positive"
-      ? "已選：再點一下移除"
-      : state === "negative"
-        ? "已列為負面：再點一下移除"
-        : "點一下加入；右鍵加入負面",
+    action
+      ? action(state)
+      : state === "positive"
+        ? "已選：再點一下移除"
+        : state === "negative"
+          ? "已列為負面：再點一下移除"
+          : "點一下加入；右鍵加入負面",
   );
   return lines.join("\n");
 }
@@ -28,10 +30,12 @@ type ChipProps = {
   groups: TagGroup[];
   state: Section | null;
   onToggle: (item: Candidate, section?: Section) => void;
+  /** 滑鼠提示最後一行的操作說明；預設是加入／移除。 */
+  action?: (state: Section | null) => string;
 };
 
 /** 一個 Tag 就是一顆按鈕：點一下加入或移除，右鍵直接放進負面。 */
-export function TagChip({ item, groups, state, onToggle }: ChipProps) {
+export function TagChip({ item, groups, state, onToggle, action }: ChipProps) {
   return (
     <button
       type="button"
@@ -39,7 +43,7 @@ export function TagChip({ item, groups, state, onToggle }: ChipProps) {
       data-state={state ?? undefined}
       data-ai={item.source === "ai_inference" || undefined}
       aria-pressed={state !== null}
-      title={chipTitle(item, state)}
+      title={chipTitle(item, state, action)}
       style={item.group ? ({ "--hue": groupHue(item.group, groups) } as React.CSSProperties) : undefined}
       onClick={() => onToggle(item)}
       onContextMenu={event => {
@@ -61,13 +65,21 @@ type GridProps = {
   groups: TagGroup[];
   stateOf: (tag: string) => Section | null;
   onToggle: (item: Candidate, section?: Section) => void;
+  action?: (state: Section | null) => string;
 };
 
-export function ChipGrid({ items, groups, stateOf, onToggle }: GridProps) {
+export function ChipGrid({ items, groups, stateOf, onToggle, action }: GridProps) {
   return (
     <div className="chips">
       {items.map(item => (
-        <TagChip key={item.name} item={item} groups={groups} state={stateOf(item.name)} onToggle={onToggle} />
+        <TagChip
+          key={item.name}
+          item={item}
+          groups={groups}
+          state={stateOf(item.name)}
+          onToggle={onToggle}
+          action={action}
+        />
       ))}
     </div>
   );

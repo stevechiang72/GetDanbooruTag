@@ -12,6 +12,9 @@ export type Candidate = {
   localization_source?: "cache" | "ai_inference" | "catalog";
 };
 
+/** 最近用過與收藏（ADR 0016）：Tag 名稱，新的在前；最近用過只保留 recent_limit 個。 */
+export type MyTags = { recent: string[]; favorites: string[]; recent_limit: number };
+
 export type TagGroup = {
   key: string;
   label: string;

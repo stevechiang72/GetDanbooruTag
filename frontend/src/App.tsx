@@ -4,11 +4,21 @@ import { BrowserNav, type Place } from "./BrowserNav";
 import { SettingsModal } from "./SettingsModal";
 import { ChipGrid } from "./TagChip";
 import { TagListPanel } from "./TagListPanel";
-import { filterByGroup, groupCounts, groupHue, groupLabel } from "./groups";
+import { filterByGroup, groupCounts, groupHue, groupLabel, groupTags } from "./groups";
 import { moveBefore } from "./listOrder";
 import { databaseSummary, isDatabaseBusy } from "./tagDatabase";
 import { PROVIDER_NAMES } from "./types";
-import type { Candidate, ChipSection, Provider, Section, Settings, Shelf, TagDatabaseStatus, TagGroup } from "./types";
+import type {
+  Candidate,
+  ChipSection,
+  MyTags,
+  Provider,
+  Section,
+  Settings,
+  Shelf,
+  TagDatabaseStatus,
+  TagGroup,
+} from "./types";
 
 type SearchPayload = {
   candidates: Candidate[];
@@ -78,6 +88,9 @@ export function App() {
   // 「清空重選」之前的清單：訊息還在、清單也還沒再改過時，可以一鍵復原。
   const [undo, setUndo] = useState<{ list: ActiveList; message: string } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  // 最近用過與收藏（ADR 0016）；editingFavorites 是「我的收藏」頁的整理模式（點一下取消或加回收藏）。
+  const [myTags, setMyTags] = useState<MyTags>({ recent: [], favorites: [], recent_limit: 0 });
+  const [editingFavorites, setEditingFavorites] = useState(false);
   const [localizing, setLocalizing] = useState(0);
   const placeSequence = useRef(0);
   const resultSequence = useRef(0);
@@ -89,6 +102,8 @@ export function App() {
   const nextAbort = useRef<AbortController | null>(null);
   const [enqueueLocalization] = useState(createSerialQueue);
   const [enqueueList] = useState(createSerialQueue);
+  const [enqueueFavorite] = useState(createSerialQueue);
+  const favoriteSequence = useRef(0);
   // 本機 Tag 資料庫就緒後完全離線；「常一起出現」是 Danbooru 的即時統計，離線時不提供。
   const offline = Boolean(database?.ready);
   // 離線版（ADR 0015）：沒有 AI，資料庫固定。
@@ -122,6 +137,7 @@ export function App() {
 
   useEffect(() => {
     reloadActiveList().catch(() => setMessage("無法讀取 Tag 清單。"));
+    request<MyTags>("/api/my-tags").then(setMyTags).catch(() => setMessage("無法讀取最近用過與收藏。"));
     request<Settings>("/api/settings").then(setSettings).catch(() => setMessage("無法讀取設定。"));
     request<{ groups: TagGroup[] }>("/api/tag-groups")
       .then(data => setGroups(data.groups))
@@ -213,11 +229,30 @@ export function App() {
     setQuery("");
     setLoadingPlace(true);
     setContent([]);
+    setEditingFavorites(false);
     const isCurrent = () => sequence === placeSequence.current;
     try {
       let sections: ChipSection[];
       let pending: string[];
-      if (target.kind === "page") {
+      if (target.kind === "recent" || target.kind === "favorites") {
+        // 打開時的內容就固定下來：之後點選或收藏不會讓這一頁的 Tag 換位置，重新打開才更新。
+        const data = await request<SearchPayload>(`/api/my-tags/${target.kind}/tags`, { signal });
+        const byName = new Map(data.candidates.map(item => [item.name, item]));
+        sections =
+          target.kind === "recent"
+            ? data.candidates.length
+              ? [{ title: "", candidates: data.candidates }]
+              : []
+            : groupTags(
+                data.candidates.map(item => item.name),
+                tag => byName.get(tag)?.group,
+                groups,
+              ).map(({ key, tags }) => ({
+                title: groupLabel(key ?? undefined, groups),
+                candidates: tags.map(tag => byName.get(tag)!),
+              }));
+        pending = data.localization_pending;
+      } else if (target.kind === "page") {
         const data = await request<PagePayload>(`/api/tag-browser/pages/${encodeURIComponent(target.id)}`, { signal });
         sections = data.sections;
         pending = data.localization_pending;
@@ -457,6 +492,13 @@ export function App() {
       if (action === "negative") negative.push(tag);
       return { tags, negative_tags: negative, weights };
     });
+    // 伺服器在加入時記下「最近用過」；左側的數量跟著更新，已打開的「最近用過」頁不動。
+    if (action !== "remove") {
+      setMyTags(current => ({
+        ...current,
+        recent: [tag, ...current.recent.filter(item => item !== tag)].slice(0, current.recent_limit || undefined),
+      }));
+    }
     sendList(() =>
       action === "remove"
         ? request<ActiveList>("/api/tag-list/items/remove", { method: "POST", body: JSON.stringify({ tag }) })
@@ -473,6 +515,37 @@ export function App() {
     }
     changeList(item.name, target);
     if (target === "positive") void showNext(item.name, undefined, false);
+  }
+
+  /** 收藏或取消收藏：畫面先變，請求依序送出，只採用最後一個的結果；失敗時改回伺服器上的收藏。 */
+  function setFavorite(tag: string, favorite: boolean) {
+    const sequence = ++favoriteSequence.current;
+    setMyTags(current => ({
+      ...current,
+      favorites: favorite
+        ? [tag, ...current.favorites.filter(item => item !== tag)]
+        : current.favorites.filter(item => item !== tag),
+    }));
+    void attempt(async () => {
+      try {
+        const state = await enqueueFavorite(() =>
+          request<MyTags>("/api/my-tags/favorites", { method: "PUT", body: JSON.stringify({ tag, favorite }) }),
+        );
+        // 只取收藏：「最近用過」由清單請求另外更新，這個回應裡的可能還沒包含剛點的 Tag。
+        if (state && sequence === favoriteSequence.current) setMyTags(current => ({ ...current, favorites: state.favorites }));
+      } catch (error) {
+        await request<MyTags>("/api/my-tags").then(setMyTags).catch(() => undefined);
+        throw error;
+      }
+    });
+  }
+
+  function clearRecent() {
+    void attempt(async () => {
+      setMyTags(await request<MyTags>("/api/my-tags/recent", { method: "DELETE" }));
+      if (place?.kind === "recent" && !results) setContent([]);
+      setMessage("已清除最近用過的紀錄；收藏不受影響。");
+    });
   }
 
   function chooseMode(value: Section) {
@@ -496,6 +569,8 @@ export function App() {
 
   const placeTitle = (() => {
     if (!place || place.kind === "home") return "常用 Tag 總覽";
+    if (place.kind === "recent") return "最近用過";
+    if (place.kind === "favorites") return "★ 我的收藏";
     const shelf = shelfOf(place)?.label ?? "";
     if (place.kind === "curated") {
       const many = (shelfOf(place)?.curated.length ?? 0) > 1;
@@ -511,6 +586,9 @@ export function App() {
   const resultCounts = results ? groupCounts(results.items, groups) : [];
   const activeFilter = results && visibleResults !== results.items ? resultFilter : null;
   const labelOf = (tag: string) => info[tag]?.chinese_name?.trim() || undefined;
+  const favoriteSet = useMemo(() => new Set(myTags.favorites), [myTags.favorites]);
+  const showingMine = !results && (place?.kind === "recent" || place?.kind === "favorites");
+  const organizing = !results && place?.kind === "favorites" && editingFavorites;
 
   return (
     <div className="app">
@@ -581,6 +659,7 @@ export function App() {
           groups={groups}
           ready={shelvesReady}
           place={results ? null : place}
+          counts={{ recent: myTags.recent.length, favorites: myTags.favorites.length }}
           onPick={target => void openPlace(target)}
         />
         <main className="stage">
@@ -595,7 +674,9 @@ export function App() {
                 {(localizing > 0 || loadingPlace) && <small className="base">{loadingPlace ? "讀取中…" : "補上中文中…"}</small>}
               </h2>
               <p className="hint">
-                {results?.kind === "suggest"
+                {organizing
+                  ? "整理收藏：點一下取消收藏（變暗），再點一下加回來。重新打開這一頁後，取消的 Tag 就不再出現。"
+                  : results?.kind === "suggest"
                   ? standalone
                     ? "邊打字邊找的結果。按 Enter 可以再搜尋一次全部 Tag。"
                     : "本機資料庫的結果。沒找到想要的？按 Enter 做完整搜尋（找不到時會用 AI 推測）。"
@@ -604,6 +685,25 @@ export function App() {
                     : "目前點選會加入「負面」（不想出現的內容）；右側可切回正向。"}
               </p>
             </div>
+            {showingMine && (
+              <div className="stage-actions">
+                {place?.kind === "favorites" ? (
+                  <button
+                    type="button"
+                    className="ghost"
+                    aria-pressed={editingFavorites}
+                    disabled={!editingFavorites && !content.length}
+                    onClick={() => setEditingFavorites(value => !value)}
+                  >
+                    {editingFavorites ? "完成整理" : "整理收藏"}
+                  </button>
+                ) : (
+                  <button type="button" className="ghost" disabled={!myTags.recent.length} onClick={clearRecent}>
+                    清除紀錄
+                  </button>
+                )}
+              </div>
+            )}
             {results && (
               <div className="stage-actions">
                 {results.kind === "search" && results.items[0] && (
@@ -663,11 +763,29 @@ export function App() {
                 </p>
               )}
             </section>
+          ) : showingMine && !loadingPlace && !content.length ? (
+            <p className="empty">
+              {place?.kind === "recent"
+                ? "還沒有用過的 Tag。點選任何 Tag 後，它就會出現在這裡（最多保留最近 " +
+                  (myTags.recent_limit || 40) +
+                  " 個）。"
+                : "還沒有收藏。把滑鼠移到右側已選的 Tag 上，按 ☆ 就能收藏；之後在這裡點一下就能加入。"}
+            </p>
           ) : (
             content.map((section, index) => (
               <section className="chip-section" key={`${section.title}-${index}`}>
                 {section.title && <h3>{section.title}</h3>}
-                <ChipGrid items={section.candidates} groups={groups} stateOf={stateOf} onToggle={toggle} />
+                {organizing ? (
+                  <ChipGrid
+                    items={section.candidates}
+                    groups={groups}
+                    stateOf={tag => (favoriteSet.has(tag) ? "positive" : null)}
+                    onToggle={(item, section) => section === undefined && setFavorite(item.name, !favoriteSet.has(item.name))}
+                    action={state => (state ? "已收藏：點一下取消收藏" : "已取消收藏：點一下加回來")}
+                  />
+                ) : (
+                  <ChipGrid items={section.candidates} groups={groups} stateOf={stateOf} onToggle={toggle} />
+                )}
               </section>
             ))
           )}
@@ -727,6 +845,8 @@ export function App() {
           onMove={moveTag}
           onShowNext={tag => void showNext(tag)}
           canShowNext={Boolean(database?.similar_ready) || !offline}
+          favorites={favoriteSet}
+          onFavorite={setFavorite}
           onWeights={weights => setList(current => ({ ...current, weights }))}
           reload={reloadActiveList}
           setMessage={setMessage}
@@ -738,7 +858,9 @@ export function App() {
           settings={settings}
           onClose={() => setShowSettings(false)}
           onSettings={setSettings}
-          onRestored={reloadActiveList}
+          onRestored={() =>
+            Promise.all([reloadActiveList(), request<MyTags>("/api/my-tags").then(setMyTags)]).then(() => undefined)
+          }
           database={database}
           onDatabase={setDatabase}
           setMessage={setMessage}

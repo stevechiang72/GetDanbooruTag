@@ -16,6 +16,7 @@ SCENE_DESCRIPTION_LIMIT = 500
 RARE_TAG_POST_COUNT = 100  # fewer posts than this and Danbooru-trained models rarely know the tag
 PROMPT_AFFIX_LIMIT = 2000
 TAG_LIST_NAME_LIMIT = 60
+RECENT_TAG_LIMIT = 40  # Recent Tags keeps only the newest this many (ADR 0016)
 DEFAULT_TAG_LIST_NAME = "預設"
 
 # Danbooru's numeric tag categories, as returned by /tags.json.

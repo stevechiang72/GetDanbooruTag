@@ -123,6 +123,10 @@ input, select {
   background: var(--panel-2);
   font-weight: 600;
 }
+/* 最近用過、我的收藏（ADR 0016）：常用總覽下方兩個較小的入口，右邊是數量。 */
+.shelf-mine { display: grid; gap: .25rem; margin-block-end: .6rem; }
+.shelf-mine .shelf-home { display: flex; justify-content: space-between; align-items: baseline; margin: 0; padding-block: .35rem; font-weight: 500; }
+.shelf-mine small { color: var(--muted); font-size: .72rem; }
 .shelves details { border-radius: 8px; }
 .shelves summary {
   display: flex;
@@ -347,7 +351,7 @@ input, select {
    Tag 至少和工具列一樣寬，工具列也不會超出右側欄。 */
 @media (hover: hover) {
   .picks { row-gap: 1.35rem; }
-  .pick { position: relative; min-inline-size: 6rem; }
+  .pick { position: relative; min-inline-size: 7.25rem; }
   .pick-name { flex: 1; }
   .pick-tools {
     display: none;

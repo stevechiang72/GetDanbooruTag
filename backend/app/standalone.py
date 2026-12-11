@@ -161,6 +161,7 @@ def create_standalone_app(database_path: Path, frontend_dir: Path) -> FastAPI:
         category_store=store,
         preset_store=store,
         backup_store=store,
+        personal_tag_store=store,
         standalone=True,
     )
     serve_frontend(app, frontend_dir)
