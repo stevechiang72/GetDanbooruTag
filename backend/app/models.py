@@ -138,12 +138,30 @@ class ActiveListRequest(BaseModel):
     tags: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(max_length=2000)
     negative_tags: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(max_length=2000)
     weights: dict[str, Annotated[float, Field(ge=WEIGHT_MIN, le=WEIGHT_MAX)]] = {}
+    # Sent together by undo/redo so the LoRA Trigger Words come back with the tags they picked (ADR 0018);
+    # left out, the list's trigger words stay as they are.
+    trigger: str | None = Field(default=None, max_length=PROMPT_AFFIX_LIMIT)
+    trigger_links: dict[Annotated[str, Field(min_length=1, max_length=200)], bool] | None = None
 
 
 class ActiveListResponse(BaseModel):
     tags: list[str]
     negative_tags: list[str]
     weights: dict[str, float]
+    trigger: str = ""
+    # Linked tag -> whether the trigger words picked it (True) or found it already picked (False).
+    trigger_links: dict[str, bool] = {}
+
+
+class TriggerRequest(BaseModel):
+    text: str = Field(max_length=PROMPT_AFFIX_LIMIT)
+
+
+class TriggerResponse(ActiveListResponse):
+    # Terms that matched no tag; they still go into the prompt as typed.
+    unmatched: list[str] = []
+    # The tag lookup failed (Danbooru unreachable before the Tag Database is ready): the text was saved, links kept.
+    linking_failed: bool = False
 
 
 class TagListNameRequest(BaseModel):

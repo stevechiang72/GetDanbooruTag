@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .constants import PROMPT_AFFIX_LIMIT
 from .prompt_text import WEIGHT_MAX, WEIGHT_MIN
 
 BACKUP_VERSION = 1
@@ -62,7 +63,25 @@ def normalize(data: Any) -> dict[str, Any]:
                 raise ValueError("備份檔的「Tag 權重」超出範圍。")
             if tag in positive or tag in negative:
                 weights[tag] = round(float(weight), 2)
-        lists.setdefault(name.strip(), {"tags": positive, "negative_tags": negative, "weights": weights})
+        # LoRA Trigger Words (ADR 0018); backups made before them have none.
+        trigger = item.get("trigger_words", "")
+        links = item.get("trigger_links", {})
+        if not isinstance(trigger, str) or len(trigger) > PROMPT_AFFIX_LIMIT:
+            raise ValueError("備份檔的「觸發詞」格式不正確。")
+        if not isinstance(links, dict) or not all(
+            isinstance(tag, str) and 0 < len(tag) <= NAME_LIMIT and isinstance(added, bool) for tag, added in links.items()
+        ):
+            raise ValueError("備份檔的「觸發詞」格式不正確。")
+        lists.setdefault(
+            name.strip(),
+            {
+                "tags": positive,
+                "negative_tags": negative,
+                "weights": weights,
+                "trigger_words": trigger.strip(),
+                "trigger_links": links,
+            },
+        )
 
     presets: dict[str, dict[str, Any]] = {}
     for item in _records(data.get("prompt_presets"), "Prompt 預設"):
@@ -82,7 +101,7 @@ def normalize(data: Any) -> dict[str, Any]:
 
 
 def _is_empty_list(content: dict[str, Any]) -> bool:
-    return not content["tags"] and not content["negative_tags"]
+    return not content["tags"] and not content["negative_tags"] and not content["trigger_words"]
 
 
 def plan_restore(current: dict[str, Any], data: Any) -> dict[str, Any]:

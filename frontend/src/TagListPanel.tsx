@@ -90,6 +90,10 @@ type Props = {
   onFavorite: (tag: string, favorite: boolean) => void;
   /** 設定一個 Tag 的權重（null 是還原為 1）；和其他清單變更一起依序送出，也能復原。 */
   onWeight: (tag: string, weight: number | null) => void;
+  /** LoRA 觸發詞（ADR 0018）、它連動的 Tag，以及儲存（停止輸入、Enter 或離開欄位時）。 */
+  trigger: string;
+  triggerLinks: Record<string, boolean>;
+  onTrigger: (text: string) => void;
   /** 下一步可以復原／重做的說明；沒有時是 null。 */
   canUndo: string | null;
   canRedo: string | null;
@@ -106,6 +110,7 @@ type Props = {
 const WEIGHT_STEP = 0.1;
 const WEIGHT_MIN = 0.1;
 const WEIGHT_MAX = 2;
+const TRIGGER_DELAY = 800;
 
 const defaultOptions: PromptOptions = {
   escapeParentheses: true,
@@ -191,6 +196,9 @@ export function TagListPanel({
   favorites,
   onFavorite,
   onWeight,
+  trigger,
+  triggerLinks,
+  onTrigger,
   canUndo,
   canRedo,
   onUndo,
@@ -209,6 +217,10 @@ export function TagListPanel({
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
+  // 觸發詞欄位的草稿：停止輸入一會兒、按 Enter 或離開欄位時才存，打到一半的字不會先被拿去比對。
+  const [triggerDraft, setTriggerDraft] = useState(trigger);
+  const triggerInput = useRef<HTMLInputElement>(null);
+  const triggerTimer = useRef<number | undefined>(undefined);
   const analysisSequence = useRef(0);
   const [dragging, setDragging] = useState<Dragging | null>(null);
   // 拖放事件可能比重新繪製還快，判斷時讀 ref 而不是上一次繪製時的狀態。
@@ -265,10 +277,26 @@ export function TagListPanel({
     // 內容沒變（只調整權重或順序）時不必再查一次 Danbooru，所以用排序後的內容而非陣列本身當依賴。
   }, [[...tags].sort().join("|"), [...negativeTags].sort().join("|")]);
 
+  // 觸發詞從外面改了（換清單、復原、重做）而且沒有正在輸入時，欄位跟著更新。
+  useEffect(() => {
+    if (document.activeElement !== triggerInput.current) setTriggerDraft(trigger);
+  }, [trigger]);
+  useEffect(() => () => window.clearTimeout(triggerTimer.current), []);
+
+  function commitTrigger() {
+    window.clearTimeout(triggerTimer.current);
+    onTrigger(triggerInput.current?.value ?? triggerDraft);
+  }
+
+  function scheduleTrigger() {
+    window.clearTimeout(triggerTimer.current);
+    triggerTimer.current = window.setTimeout(commitTrigger, TRIGGER_DELAY);
+  }
+
   // 清單或輸出選項變了就在 300ms 後重新產生預覽；排在清單變更之後，所以不會顯示還沒存好的舊內容。
   useEffect(() => {
     const sequence = ++previewSequence.current;
-    if (!tags.length && !negativeTags.length) {
+    if (!tags.length && !negativeTags.length && !trigger) {
       setPreview(null);
       return;
     }
@@ -277,7 +305,11 @@ export function TagListPanel({
       request<{ text: string }>(`/api/tag-list/export?${promptParams(section)}`).then(data => data.text);
     const timer = window.setTimeout(() => {
       afterListChanges(
-        () => Promise.all([tags.length ? exportOf("positive") : "", negativeTags.length ? exportOf("negative") : ""]),
+        () =>
+          Promise.all([
+            tags.length || trigger ? exportOf("positive") : "",
+            negativeTags.length ? exportOf("negative") : "",
+          ]),
         isCurrent,
       )
         .then(texts => {
@@ -288,7 +320,7 @@ export function TagListPanel({
         });
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [tags, negativeTags, weights, options]);
+  }, [tags, negativeTags, weights, options, trigger, triggerLinks]);
 
   const analysisByName = new Map((analysis?.tags ?? []).map(item => [item.name, item]));
   const activeList = tagLists?.lists.find(item => item.id === tagLists.active_id);
@@ -326,7 +358,12 @@ export function TagListPanel({
       const params = format === "prompt" ? promptParams(section) : new URLSearchParams({ format });
       if (includeIds) params.set("include", includeIds.join(","));
       const path = includeIds ? "/api/tag-lists/export" : "/api/tag-list/export";
-      const data = await request<{ text: string; unresolved?: string[] }>(`${path}?${params}`);
+      // 等送出中的清單變更（例如剛離開觸發詞欄位時的儲存）完成，複製到的才是最新內容。
+      const data = await afterListChanges(
+        () => request<{ text: string; unresolved?: string[] }>(`${path}?${params}`),
+        () => true,
+      );
+      if (!data) return;
       await navigator.clipboard.writeText(data.text);
       const unresolved = data.unresolved?.length
         ? `（${data.unresolved.length} 個 Tag 無法向 Danbooru 確認分類，已依名稱判斷）`
@@ -380,7 +417,12 @@ export function TagListPanel({
 
   function switchList(listId: number) {
     return attempt(async () => {
-      setTagLists(await request<TagLists>(`/api/tag-lists/${listId}/activate`, { method: "POST" }));
+      // 先讓送出中的清單變更存進原本的清單，再切換。
+      const switched = await afterListChanges(
+        () => request<TagLists>(`/api/tag-lists/${listId}/activate`, { method: "POST" }),
+        () => true,
+      );
+      if (switched) setTagLists(switched);
       await reload();
       setNameEditor(null);
     });
@@ -494,11 +536,13 @@ export function TagListPanel({
             : info?.status === "rare"
               ? `貼文數少於 ${analysis?.rare_threshold}，Danbooru 系模型可能不認得。`
               : "";
+        const linked = tag in triggerLinks && !negativeTags.includes(tag);
         return (
           <span
             key={tag}
             className="pick"
             data-tag={tag}
+            data-trigger={linked || undefined}
             data-status={info && info.status !== "ok" ? info.status : undefined}
             data-dragging={dragging?.tag === tag || undefined}
             data-drop={dropTarget?.tag === tag ? dropTarget.side : undefined}
@@ -532,6 +576,7 @@ export function TagListPanel({
                 tag,
                 warning,
                 info?.post_count != null ? `${info.post_count.toLocaleString()} posts` : "",
+                linked ? "由 LoRA 觸發詞連動：Prompt 裡照觸發詞原樣放在最前面，這裡不再重複；要加權就寫在觸發詞裡，例如 (blue hair:1.2)" : "",
                 "點一下移除",
                 items.length > 1 ? "拖曳或按 Alt+←/→ 調整順序" : "",
               ]
@@ -545,24 +590,30 @@ export function TagListPanel({
               {label && <small>{tag}</small>}
               {info?.status === "unknown" && <em>查無</em>}
               {info?.status === "rare" && <em>冷門</em>}
-              {weight !== undefined && <b className="pick-weight-badge">{weight}</b>}
+              {linked && <i className="pick-trigger">觸發詞</i>}
+              {weight !== undefined && !linked && <b className="pick-weight-badge">{weight}</b>}
             </button>
             <span className="pick-tools">
-              <button type="button" title="降低權重" aria-label={`降低 ${tag} 的權重`} onClick={() => adjustWeight(tag, -WEIGHT_STEP)}>
-                −
-              </button>
-              <button
-                type="button"
-                className="pick-weight"
-                title="權重；點一下還原為 1"
-                aria-label={`${tag} 的權重 ${weight ?? 1}，點一下還原`}
-                onClick={() => weight !== undefined && resetWeight(tag)}
-              >
-                {weight ?? 1}
-              </button>
-              <button type="button" title="提高權重" aria-label={`提高 ${tag} 的權重`} onClick={() => adjustWeight(tag, WEIGHT_STEP)}>
-                ＋
-              </button>
+              {/* 連動的 Tag 在 Prompt 裡照觸發詞原樣輸出，這裡的權重不會生效，所以不給調；要加權就寫在觸發詞裡，例如 (blue hair:1.2)。 */}
+              {!linked && (
+                <>
+                  <button type="button" title="降低權重" aria-label={`降低 ${tag} 的權重`} onClick={() => adjustWeight(tag, -WEIGHT_STEP)}>
+                    −
+                  </button>
+                  <button
+                    type="button"
+                    className="pick-weight"
+                    title="權重；點一下還原為 1"
+                    aria-label={`${tag} 的權重 ${weight ?? 1}，點一下還原`}
+                    onClick={() => weight !== undefined && resetWeight(tag)}
+                  >
+                    {weight ?? 1}
+                  </button>
+                  <button type="button" title="提高權重" aria-label={`提高 ${tag} 的權重`} onClick={() => adjustWeight(tag, WEIGHT_STEP)}>
+                    ＋
+                  </button>
+                </>
+              )}
               {canShowNext && (
                 <button type="button" title="找接著可以選的 Tag" aria-label={`找與 ${tag} 相似的 Tag`} onClick={() => onShowNext(tag)}>
                   ≈
@@ -701,6 +752,32 @@ export function TagListPanel({
           ))}
         </ul>
       )}
+      <div className="trigger-words">
+        <label htmlFor="trigger-words">
+          LoRA 觸發詞 <small>照原樣放在 Prompt 最前面；裡面是 Tag 的詞會自動選起來</small>
+        </label>
+        <input
+          id="trigger-words"
+          ref={triggerInput}
+          value={triggerDraft}
+          maxLength={2000}
+          spellCheck={false}
+          autoComplete="off"
+          placeholder="例如：sks, <lora:my_char:0.8>, blue hair"
+          onChange={event => {
+            setTriggerDraft(event.target.value);
+            if (!(event.nativeEvent as InputEvent).isComposing) scheduleTrigger();
+          }}
+          onCompositionEnd={scheduleTrigger}
+          onKeyDown={event => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              commitTrigger();
+            }
+          }}
+          onBlur={commitTrigger}
+        />
+      </div>
       <div className="tag-items" ref={tagItems}>
         {tags.length > 1 && (
           <p className="order-hint">
@@ -735,7 +812,7 @@ export function TagListPanel({
             )}
           </output>
         )}
-        <button className="primary" onClick={() => copy("prompt")} disabled={!tags.length}>
+        <button className="primary" onClick={() => copy("prompt")} disabled={!tags.length && !trigger}>
           複製 Prompt
         </button>
         <button onClick={() => copy("prompt", "negative")} disabled={!negativeTags.length}>

@@ -59,6 +59,9 @@ class FakeBrowser:
         self.ready = ready
         self.suggested: list[str] = []
 
+    def resolve_terms(self, terms):
+        return {}
+
     def browse_page_sizes(self):
         return {"hair_styles": 3} if self.ready else None
 
@@ -160,7 +163,7 @@ def test_removing_a_tag_takes_it_out_of_either_section_with_its_weight():
     first = client.post("/api/tag-list/items/remove", json={"tag": "long_hair"}).json()
     second = client.post("/api/tag-list/items/remove", json={"tag": "lowres"}).json()
 
-    assert first == {"tags": ["smile"], "negative_tags": ["lowres"], "weights": {}}
+    assert first == {"tags": ["smile"], "negative_tags": ["lowres"], "weights": {}, "trigger": "", "trigger_links": {}}
     assert second["negative_tags"] == []
 
 
@@ -186,12 +189,12 @@ def test_clearing_the_list_and_undoing_it_each_take_one_request():
     client.post("/api/tag-list/items", json={"tag": "smile"})
     client.post("/api/tag-list/items", json={"tag": "lowres", "section": "negative"})
     client.put("/api/tag-list/weights", json={"weights": {"long_hair": 1.2}})
-    before = {"tags": ["long_hair", "smile"], "negative_tags": ["lowres"], "weights": {"long_hair": 1.2}}
+    before = {"tags": ["long_hair", "smile"], "negative_tags": ["lowres"], "weights": {"long_hair": 1.2}, "trigger": "", "trigger_links": {}}
 
     cleared = client.put("/api/tag-list/state", json={"tags": [], "negative_tags": []}).json()
     restored = client.put("/api/tag-list/state", json=before).json()
 
-    assert cleared == {"tags": [], "negative_tags": [], "weights": {}}
+    assert cleared == {"tags": [], "negative_tags": [], "weights": {}, "trigger": "", "trigger_links": {}}
     assert restored == before
     assert client.put("/api/tag-list/state", json={**before, "weights": {"smile": 9}}).status_code == 422
 
@@ -224,7 +227,7 @@ def test_moving_a_tag_reorders_only_its_own_section():
     to_front = client.post("/api/tag-list/items/move", json={"tag": "blue_eyes", "before": "long_hair"}).json()
     to_end = client.post("/api/tag-list/items/move", json={"tag": "long_hair"}).json()
 
-    assert to_front == {"tags": ["blue_eyes", "long_hair", "smile"], "negative_tags": ["lowres"], "weights": {"blue_eyes": 1.2}}
+    assert to_front == {"tags": ["blue_eyes", "long_hair", "smile"], "negative_tags": ["lowres"], "weights": {"blue_eyes": 1.2}, "trigger": "", "trigger_links": {}}
     assert to_end["tags"] == ["blue_eyes", "smile", "long_hair"]
     # An anchor in the other section, a missing tag or the tag itself changes nothing.
     for body in ({"tag": "smile", "before": "lowres"}, {"tag": "missing", "before": "smile"}, {"tag": "smile", "before": "smile"}):

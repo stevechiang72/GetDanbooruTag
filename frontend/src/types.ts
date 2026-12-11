@@ -13,7 +13,20 @@ export type Candidate = {
 };
 
 /** 作用中清單：正向、負面兩區（各自依順序）與權重。 */
-export type ActiveList = { tags: string[]; negative_tags: string[]; weights: Record<string, number> };
+/**
+ * 作用中清單的全部內容。trigger 是 LoRA 觸發詞（ADR 0018），原樣放在 Prompt 最前面；
+ * trigger_links 是觸發詞連動的 Tag，值為 true 表示是觸發詞幫忙選起來的（刪掉那個詞時會一起取消）。
+ */
+export type ActiveList = {
+  tags: string[];
+  negative_tags: string[];
+  weights: Record<string, number>;
+  trigger: string;
+  trigger_links: Record<string, boolean>;
+};
+
+/** PUT /api/tag-list/trigger 的回應：unmatched 是沒對到 Tag 的詞；linking_failed 是查不到資料庫、只存了文字。 */
+export type TriggerResult = ActiveList & { unmatched: string[]; linking_failed: boolean };
 
 /** 最近用過與收藏（ADR 0016）：Tag 名稱，新的在前；最近用過只保留 recent_limit 個。 */
 export type MyTags = { recent: string[]; favorites: string[]; recent_limit: number };

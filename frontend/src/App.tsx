@@ -7,6 +7,7 @@ import { TagListPanel } from "./TagListPanel";
 import { filterByGroup, groupCounts, groupHue, groupLabel, groupTags } from "./groups";
 import { changed, emptyHistory, record, redo, undo, type History } from "./history";
 import { stepActive } from "./keyNav";
+import { mergeTrigger } from "./trigger";
 import { moveBefore } from "./listOrder";
 import { databaseSummary, isDatabaseBusy } from "./tagDatabase";
 import { PROVIDER_NAMES } from "./types";
@@ -21,6 +22,7 @@ import type {
   Shelf,
   TagDatabaseStatus,
   TagGroup,
+  TriggerResult,
 } from "./types";
 
 type SearchPayload = {
@@ -72,7 +74,7 @@ export function App() {
   const [database, setDatabase] = useState<TagDatabaseStatus | null>(null);
   const [shelves, setShelves] = useState<Shelf[]>([]);
   const [shelvesReady, setShelvesReady] = useState(false);
-  const [list, setList] = useState<ActiveList>({ tags: [], negative_tags: [], weights: {} });
+  const [list, setList] = useState<ActiveList>({ tags: [], negative_tags: [], weights: {}, trigger: "", trigger_links: {} });
   // 最新的清單（含還沒重新繪製的變更）：連點時每一步都從上一步的結果算起，復原紀錄也從這裡取「改之前」。
   const listRef = useRef<ActiveList>(list);
   // 復原／重做（Ctrl+Z、Ctrl+Y）：只記作用中清單；換清單或從伺服器重新讀取時清空。
@@ -449,13 +451,9 @@ export function App() {
    */
   async function reloadActiveList(label?: string) {
     const before = listRef.current;
-    const [positive, negative, weighted] = await Promise.all([
-      request<{ tags: string[] }>("/api/tag-list"),
-      request<{ tags: string[] }>("/api/tag-list/negative"),
-      request<{ weights: Record<string, number> }>("/api/tag-list/weights"),
-    ]);
+    const state = await request<ActiveList>("/api/tag-list/state");
     listSequence.current += 1;
-    showList({ tags: positive.tags, negative_tags: negative.tags, weights: weighted.weights });
+    showList(state);
     if (label) recordStep(before, label);
     else {
       setHistoryState(emptyHistory);
@@ -477,10 +475,17 @@ export function App() {
     });
   }
 
-  /** 一次換掉整份清單（清空、復原、重做、改權重）：畫面先變，請求和其他清單變更一樣依序送出。 */
-  function replaceList(next: ActiveList) {
+  /**
+   * 一次換掉整份清單（清空、復原、重做、改權重）：畫面先變，請求和其他清單變更一樣依序送出。
+   * 給 rebase 時（改權重、清空），送出那一刻才依當時最新的清單算出內容，
+   * 所以排在前面、還沒回來的變更（例如觸發詞連動選起的 Tag）不會被這次蓋掉。
+   */
+  function replaceList(next: ActiveList, rebase?: (current: ActiveList) => ActiveList) {
     showList(next);
-    sendList(() => request<ActiveList>("/api/tag-list/state", { method: "PUT", body: JSON.stringify(next) }));
+    sendList(() => {
+      const body = rebase ? rebase(listRef.current) : next;
+      return request<ActiveList>("/api/tag-list/state", { method: "PUT", body: JSON.stringify(body) });
+    });
   }
 
   const nameOf = (tag: string) => info[tag]?.chinese_name?.trim() || tag;
@@ -502,10 +507,13 @@ export function App() {
   /** 設定一個 Tag 的權重（null 或 1 是還原）；連按＋／－會併成一步復原。 */
   function setWeight(tag: string, weight: number | null) {
     const previous = listRef.current;
-    const weights = { ...previous.weights };
-    if (weight === null || weight === 1) delete weights[tag];
-    else weights[tag] = weight;
-    replaceList({ ...previous, weights });
+    const withWeight = (current: ActiveList) => {
+      const weights = { ...current.weights };
+      if (weight === null || weight === 1) delete weights[tag];
+      else weights[tag] = weight;
+      return { ...current, weights };
+    };
+    replaceList(withWeight(previous), withWeight);
     recordStep(previous, `調整「${nameOf(tag)}」的權重`, `weight:${tag}`);
   }
 
@@ -515,10 +523,62 @@ export function App() {
     if (!count) return;
     const text = `已清空 ${count} 個 Tag，可以重新開始選了。`;
     setNext(null);
-    replaceList({ tags: [], negative_tags: [], weights: {} });
+    // 觸發詞和前綴一樣屬於這份清單的設定，清空 Tag 時留著。
+    const cleared = (current: ActiveList) => ({ ...current, tags: [], negative_tags: [], weights: {} });
+    replaceList(cleared(previous), cleared);
     recordStep(previous, `清空 ${count} 個 Tag`);
     setMessage(text);
     setUndoMessage(text);
+  }
+
+  /**
+   * 存 LoRA 觸發詞（ADR 0018）：文字先顯示，伺服器再把裡面是 Tag 的詞連動選起來或取消。
+   * 和其他清單變更排同一個佇列，也記成可以復原的一步（連續修改併成一步）。
+   */
+  function setTrigger(text: string) {
+    const previous = listRef.current;
+    const clean = text.trim();
+    if (clean === previous.trigger) return;
+    showList({ ...previous, trigger: clean });
+    recordStep(previous, "修改觸發詞", "trigger");
+    const sequence = ++listSequence.current;
+    void attempt(async () => {
+      let result: TriggerResult | undefined;
+      try {
+        result = await enqueueList(async () => {
+          const response = await request<TriggerResult>("/api/tag-list/trigger", {
+            method: "PUT",
+            body: JSON.stringify({ text: clean }),
+          });
+          const { unmatched: _unmatched, linking_failed: _failed, ...saved } = response;
+          // 在佇列裡就更新，排在後面的變更（改權重、清空）送出時才看得到連動選起的 Tag。
+          // 等回應時又改了別的，就只把觸發詞造成的變化併進去。
+          showList(
+            sequence === listSequence.current ? saved : mergeTrigger(listRef.current, previous.trigger_links, saved),
+          );
+          return response;
+        });
+      } catch (error) {
+        await reloadActiveList().catch(() => undefined);
+        throw error;
+      }
+      if (!result) return;
+      const { unmatched, linking_failed, ...state } = result;
+      if (linking_failed) {
+        setMessage("觸發詞已儲存，但現在查不到 Tag 資料庫，這次沒有連動選取；之後再改一次觸發詞就會重新比對。");
+        return;
+      }
+      const added = state.tags.filter(tag => !previous.tags.includes(tag));
+      const removed = previous.tags.filter(tag => !state.tags.includes(tag));
+      const parts = [
+        added.length ? `自動選起 ${added.map(nameOf).join("、")}` : "",
+        removed.length ? `取消 ${removed.map(nameOf).join("、")}` : "",
+      ].filter(Boolean);
+      const verbatim = unmatched.length ? `「${unmatched.join("、")}」不是資料庫裡的 Tag，會照原樣輸出。` : "";
+      const text = `觸發詞已更新${parts.length ? "：" + parts.join("；") : ""}。${verbatim}`;
+      setMessage(text);
+      if (added.length || removed.length) setUndoMessage(text);
+    });
   }
 
   function undoStep() {
@@ -614,7 +674,7 @@ export function App() {
     if (action === "remove") delete weights[tag];
     if (action === "positive") tags.push(tag);
     if (action === "negative") negative.push(tag);
-    showList({ tags, negative_tags: negative, weights });
+    showList({ ...previous, tags, negative_tags: negative, weights });
     recordStep(
       previous,
       action === "remove" ? `移除「${nameOf(tag)}」` : `加入${action === "negative" ? "負面" : ""}「${nameOf(tag)}」`,
@@ -993,6 +1053,9 @@ export function App() {
           favorites={favoriteSet}
           onFavorite={setFavorite}
           onWeight={setWeight}
+          trigger={list.trigger}
+          triggerLinks={list.trigger_links}
+          onTrigger={setTrigger}
           canUndo={history.undo.at(-1)?.label ?? null}
           canRedo={history.redo.at(-1)?.label ?? null}
           onUndo={undoStep}

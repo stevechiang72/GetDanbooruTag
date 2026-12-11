@@ -28,6 +28,7 @@ def register(app: FastAPI, *, tag_list_store: TagListStore, preset_store: Preset
         list_ids = [by_name[name] for name in dict.fromkeys(lists)] or [tag_list_store.get_active_id()]
         positive_tags, positive_weights = exporter.collect_lists(list_ids, "positive")
         negative_tags, negative_weights = exporter.collect_lists(list_ids, "negative")
+        positive_tags, positive_prefix = exporter.positive_parts(list_ids, positive_tags, options.prefix)
         positive = exporter.build_export(
             positive_tags,
             positive_weights,
@@ -36,7 +37,7 @@ def register(app: FastAPI, *, tag_list_store: TagListStore, preset_store: Preset
             spaces=options.spaces,
             group=options.group,
             group_weight=options.group_weight,
-            prefix=options.prefix,
+            prefix=positive_prefix,
             suffix=options.suffix,
         )
         negative = exporter.build_export(

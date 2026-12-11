@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from .constants import DEFAULT_OPENROUTER_MODEL, DEFAULT_TAG_LIST_NAME, RECENT_TAG_LIMIT
+from .trigger_words import plan_links
 
 
 class MemoryTagListStore:
@@ -15,7 +16,7 @@ class MemoryTagListStore:
 
     @staticmethod
     def _empty(name: str) -> dict[str, Any]:
-        return {"name": name, "positive": [], "negative": [], "weights": {}}
+        return {"name": name, "positive": [], "negative": [], "weights": {}, "trigger": "", "links": {}}
 
     def get_tags(self, section: str = "positive") -> list[str]:
         return self.get_tags_of(self._active, section)
@@ -53,13 +54,35 @@ class MemoryTagListStore:
         item[section].remove(tag)
         item[section].insert(item[section].index(before) if before is not None else len(item[section]), tag)
 
-    def replace_active(self, tags: list[str], negative_tags: list[str], weights: dict[str, float]) -> None:
+    def replace_active(
+        self,
+        tags: list[str],
+        negative_tags: list[str],
+        weights: dict[str, float],
+        trigger: tuple[str, dict[str, bool]] | None = None,
+    ) -> None:
         positive = list(dict.fromkeys(tags))
         negative = [tag for tag in dict.fromkeys(negative_tags) if tag not in positive]
         present = {*positive, *negative}
         item = self._lists[self._active]
         item["positive"], item["negative"] = positive, negative
         item["weights"] = {tag: weight for tag, weight in weights.items() if tag in present and weight != 1.0}
+        if trigger is not None:
+            item["trigger"], item["links"] = trigger[0], dict(trigger[1])
+
+    def get_trigger_of(self, list_id: int) -> tuple[str, dict[str, bool]]:
+        item = self._lists[list_id]
+        return item["trigger"], dict(item["links"])
+
+    def set_trigger(self, text: str, tags: list[str] | None) -> None:
+        item = self._lists[self._active]
+        item["trigger"] = text
+        if tags is None:
+            return
+        item["links"], add, remove = plan_links(item["links"], item["positive"], item["negative"], tags)
+        item["positive"] = [tag for tag in item["positive"] if tag not in remove] + add
+        for tag in remove:
+            item["weights"].pop(tag, None)
 
     def get_weights(self) -> dict[str, float]:
         return self.get_weights_of(self._active)

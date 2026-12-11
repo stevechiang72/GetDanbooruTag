@@ -12,6 +12,7 @@ from typing import Any
 
 from . import backup
 from .catalog_store import CatalogStoreMixin, migrate_tag_database, migrate_tag_similarity
+from .trigger_words import plan_links
 from .constants import DEFAULT_OPENROUTER_MODEL, DEFAULT_TAG_LIST_NAME, RECENT_TAG_LIMIT
 from .errors import DuplicateListName
 
@@ -136,6 +137,17 @@ class SqliteStore(CatalogStoreMixin):
         # Recent Tags and Favorite Tags (ADR 0016); the numbers only order them, newest highest.
         connection.execute("CREATE TABLE IF NOT EXISTS recent_tags (tag TEXT PRIMARY KEY, used_at INTEGER NOT NULL)")
         connection.execute("CREATE TABLE IF NOT EXISTS favorite_tags (tag TEXT PRIMARY KEY, added_at INTEGER NOT NULL)")
+
+    @staticmethod
+    def _migration_6_trigger_words(connection: sqlite3.Connection) -> None:
+        # LoRA Trigger Words per Tag list and the tags they linked (ADR 0018); added is 1 when the link picked it.
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(tag_lists)")}
+        if "trigger_words" not in columns:
+            connection.execute("ALTER TABLE tag_lists ADD COLUMN trigger_words TEXT NOT NULL DEFAULT ''")
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS tag_list_trigger_links ("
+            "list_id INTEGER NOT NULL, tag TEXT NOT NULL, added INTEGER NOT NULL, PRIMARY KEY (list_id, tag))"
+        )
 
     @staticmethod
     def _migration_2_tag_stats(connection: sqlite3.Connection) -> None:
@@ -284,7 +296,13 @@ class SqliteStore(CatalogStoreMixin):
                 [(list_id, position, name, section, weight) for position, (name, section, weight) in enumerate(rows)],
             )
 
-    def replace_active(self, tags: list[str], negative_tags: list[str], weights: dict[str, float]) -> None:
+    def replace_active(
+        self,
+        tags: list[str],
+        negative_tags: list[str],
+        weights: dict[str, float],
+        trigger: tuple[str, dict[str, bool]] | None = None,
+    ) -> None:
         positive = list(dict.fromkeys(tag.strip() for tag in tags if tag.strip()))
         negative = [
             tag for tag in dict.fromkeys(tag.strip() for tag in negative_tags if tag.strip()) if tag not in positive
@@ -301,6 +319,55 @@ class SqliteStore(CatalogStoreMixin):
                     for position, (tag, section) in enumerate(entries)
                 ],
             )
+            if trigger is not None:
+                self._write_trigger(connection, list_id, trigger[0], trigger[1])
+
+    @staticmethod
+    def _write_trigger(connection: sqlite3.Connection, list_id: int, text: str, links: dict[str, bool]) -> None:
+        connection.execute("UPDATE tag_lists SET trigger_words = ? WHERE id = ?", (text, list_id))
+        connection.execute("DELETE FROM tag_list_trigger_links WHERE list_id = ?", (list_id,))
+        connection.executemany(
+            "INSERT INTO tag_list_trigger_links(list_id, tag, added) VALUES (?, ?, ?)",
+            [(list_id, tag, int(added)) for tag, added in links.items()],
+        )
+
+    @staticmethod
+    def _trigger_of(connection: sqlite3.Connection, list_id: int) -> tuple[str, dict[str, bool]]:
+        row = connection.execute("SELECT trigger_words FROM tag_lists WHERE id = ?", (list_id,)).fetchone()
+        links = {
+            link["tag"]: bool(link["added"])
+            for link in connection.execute(
+                "SELECT tag, added FROM tag_list_trigger_links WHERE list_id = ? ORDER BY rowid", (list_id,)
+            )
+        }
+        return (row["trigger_words"] if row else ""), links
+
+    def get_trigger_of(self, list_id: int) -> tuple[str, dict[str, bool]]:
+        with self._connect() as connection:
+            return self._trigger_of(connection, list_id)
+
+    def set_trigger(self, text: str, tags: list[str] | None) -> None:
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            list_id = self._active_list_id(connection)
+            links = self._trigger_of(connection, list_id)[1]
+            if tags is None:
+                self._write_trigger(connection, list_id, text, links)
+                return
+            positive = self._tags_of(connection, list_id)
+            negative = self._tags_of(connection, list_id, "negative")
+            new_links, add, remove = plan_links(links, positive, negative, tags)
+            connection.executemany(
+                "DELETE FROM tag_list_items WHERE list_id = ? AND tag = ?", [(list_id, tag) for tag in remove]
+            )
+            position = connection.execute(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM tag_list_items WHERE list_id = ?", (list_id,)
+            ).fetchone()[0]
+            connection.executemany(
+                "INSERT INTO tag_list_items(list_id, position, tag, section) VALUES (?, ?, ?, 'positive')",
+                [(list_id, position + index, tag) for index, tag in enumerate(add)],
+            )
+            self._write_trigger(connection, list_id, text, new_links)
 
     def remove_tag(self, tag: str) -> None:
         with self._connect() as connection:
@@ -386,6 +453,7 @@ class SqliteStore(CatalogStoreMixin):
     def delete_list(self, list_id: int) -> None:
         with self._connect() as connection:
             connection.execute("DELETE FROM tag_list_items WHERE list_id = ?", (list_id,))
+            connection.execute("DELETE FROM tag_list_trigger_links WHERE list_id = ?", (list_id,))
             connection.execute("DELETE FROM tag_lists WHERE id = ?", (list_id,))
             if connection.execute("SELECT 1 FROM tag_lists WHERE is_active = 1").fetchone() is None:
                 connection.execute("UPDATE tag_lists SET is_active = 1 WHERE id = (SELECT MIN(id) FROM tag_lists)")
@@ -529,9 +597,13 @@ class SqliteStore(CatalogStoreMixin):
                     "tags": self._tags_of(connection, row["id"]),
                     "negative_tags": self._tags_of(connection, row["id"], "negative"),
                     "weights": self._weights_of(connection, row["id"]),
+                    "trigger_words": row["trigger_words"],
+                    "trigger_links": self._trigger_of(connection, row["id"])[1],
                     "active": bool(row["is_active"]),
                 }
-                for row in connection.execute("SELECT id, name, is_active FROM tag_lists ORDER BY id").fetchall()
+                for row in connection.execute(
+                    "SELECT id, name, is_active, trigger_words FROM tag_lists ORDER BY id"
+                ).fetchall()
             ]
             active_tags = self._tags_of(connection, self._active_list_id(connection))
             presets = connection.execute("SELECT name, options FROM prompt_presets ORDER BY name").fetchall()
@@ -573,6 +645,8 @@ class SqliteStore(CatalogStoreMixin):
                             for position, (tag, section) in enumerate(entries)
                         ],
                     )
+                    assert list_id is not None
+                    self._write_trigger(connection, list_id, content["trigger_words"], content["trigger_links"])
                 connection.executemany(
                     "INSERT INTO prompt_presets(name, options) VALUES (?, ?)",
                     [(name, json.dumps(options, ensure_ascii=False)) for name, options in additions["prompt_presets"].items()],
@@ -592,4 +666,5 @@ SqliteStore.MIGRATIONS = [
     SqliteStore._migration_3_tag_database,
     SqliteStore._migration_4_tag_similarity,
     SqliteStore._migration_5_personal_tags,
+    SqliteStore._migration_6_trigger_words,
 ]

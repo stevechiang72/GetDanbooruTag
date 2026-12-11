@@ -66,8 +66,26 @@ class TagListStore(Protocol):
         """
         ...
 
-    def replace_active(self, tags: list[str], negative_tags: list[str], weights: dict[str, float]) -> None:
-        """Replace the whole active list (both sections and weights) in one step: clearing it, or undoing that."""
+    def replace_active(
+        self,
+        tags: list[str],
+        negative_tags: list[str],
+        weights: dict[str, float],
+        trigger: tuple[str, dict[str, bool]] | None = None,
+    ) -> None:
+        """Replace the whole active list (both sections and weights) in one step: clearing it, or undoing that.
+
+        trigger, when given, also replaces the LoRA Trigger Words and their links (ADR 0018), so an
+        undo puts the text and the tags it picked back together.
+        """
+        ...
+
+    def get_trigger_of(self, list_id: int) -> tuple[str, dict[str, bool]]:
+        """The list's trigger text and its links: tag -> whether the link added it (ADR 0018)."""
+        ...
+
+    def set_trigger(self, text: str, tags: list[str] | None) -> None:
+        """Save the active list's trigger text; with tags, also relink them (trigger_words.plan_links) in one step."""
         ...
 
     def get_weights(self) -> dict[str, float]: ...

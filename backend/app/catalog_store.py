@@ -253,6 +253,28 @@ class CatalogStoreMixin:
                     found[row["name"]] = dict(row)
         return [found[name] for name in unique if name in found]
 
+    def resolve_catalog_terms(self, terms: list[str]) -> dict[str, str]:
+        """Exact alias, other name or Chinese name -> tag (most posts first); never a partial match (ADR 0018)."""
+        found: dict[str, str] = {}
+        with self._connect() as connection:
+            for term in dict.fromkeys(terms):
+                key = normalize_name(term)
+                if not key:
+                    continue
+                row = connection.execute(
+                    "SELECT consequent AS name FROM tag_catalog_aliases WHERE antecedent = ?", (key,)
+                ).fetchone()
+                if row is None:
+                    row = connection.execute(
+                        "SELECT m.tag AS name FROM (SELECT tag FROM tag_catalog_other_names WHERE other_name = ? "
+                        "UNION SELECT tag FROM tag_localizations WHERE chinese_name = ?) m "
+                        "LEFT JOIN tag_catalog c ON c.name = m.tag ORDER BY COALESCE(c.post_count, 0) DESC LIMIT 1",
+                        (key, term.strip()),
+                    ).fetchone()
+                if row is not None:
+                    found[term] = row["name"]
+        return found
+
     def search_catalog(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
         """Local stand-in for Danbooru autocomplete, best matches first.
 

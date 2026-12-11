@@ -11,6 +11,7 @@ from .constants import CATEGORY_LOOKUP_BATCH_SIZE, CATEGORY_LOOKUP_OUTAGE_PAUSE
 from .errors import DanbooruUnavailable
 from .models import ExportParams, ExportResponse
 from .prompt_text import render_prompt
+from .trigger_words import render_triggers
 from .protocols import CategoryStore, TagGateway, TagListStore
 from .tag_groups import GROUP_ORDER, classify, normalize_category
 
@@ -121,10 +122,30 @@ class ListExporter:
                     weights.setdefault(tag, weight)
         return tags, weights
 
+    def collect_triggers(self, list_ids: list[int]) -> tuple[str, set[str]]:
+        """The lists' LoRA Trigger Words as one prompt part (each term once) and every tag they link (ADR 0018)."""
+        texts: list[str] = []
+        linked: set[str] = set()
+        for list_id in list_ids:
+            text, links = self.tag_list_store.get_trigger_of(list_id)
+            texts.append(text)
+            linked.update(links)
+        return render_triggers(texts), linked
+
+    def positive_parts(self, list_ids: list[int], tags: list[str], prefix: str) -> tuple[list[str], str]:
+        """Trigger words go first, verbatim, ahead of the prefix; a tag they link is not repeated after them."""
+        trigger, linked = self.collect_triggers(list_ids)
+        if not trigger:
+            return tags, prefix
+        return [tag for tag in tags if tag not in linked], ", ".join(part for part in (trigger, prefix.strip()) if part)
+
     def export_lists(self, list_ids: list[int], params: ExportParams) -> ExportResponse:
         """Merge the lists in order and render them the way the query options ask for."""
         # Danbooru search strings are for the positive tags only.
         tags, tag_weights = self.collect_lists(list_ids, "positive" if params.format == "danbooru" else params.section)
+        prefix = params.prefix
+        if params.format == "prompt" and params.section == "positive":
+            tags, prefix = self.positive_parts(list_ids, tags, prefix)
         return self.build_export(
             tags,
             tag_weights if params.weights else {},
@@ -133,6 +154,6 @@ class ListExporter:
             spaces=params.spaces,
             group=params.group,
             group_weight=params.group_weight,
-            prefix=params.prefix,
+            prefix=prefix,
             suffix=params.suffix,
         )

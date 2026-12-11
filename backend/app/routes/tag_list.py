@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import re
+import logging
+from collections.abc import Callable
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 
 from ..constants import IMAGE_IMPORT_LIMIT_BYTES, RARE_TAG_POST_COUNT
+from ..errors import DanbooruUnavailable
 from ..exporter import ListExporter
 from ..http_helpers import danbooru_required
 from ..models import (
@@ -24,16 +27,25 @@ from ..models import (
     TagListImportRequest,
     TagListRequest,
     TagListResponse,
+    TriggerRequest,
+    TriggerResponse,
     WeightsRequest,
     WeightsResponse,
 )
 from ..png_prompt import extract_prompts, parse_prompt_tags, read_png_text_chunks
 from ..prompt_rules import find_conflicts
-from ..protocols import LocalizationStore, PersonalTagStore, TagListStore
+from ..protocols import LocalizationStore, MappingStore, PersonalTagStore, TagGateway, TagListStore
 from ..tag_groups import CATALOG, classify
+from ..trigger_words import resolve
+
+logger = logging.getLogger(__name__)
 
 # The curated short names stand in for tags without a cached Chinese name.
 _CURATED_NAMES = {name: chinese for tags in CATALOG.values() for name, chinese in tags}
+# The other way round, for LoRA Trigger Words typed in the curated Chinese of a tag with no cached name (ADR 0018).
+_CURATED_TAGS: dict[str, str] = {}
+for _name, _chinese in _CURATED_NAMES.items():
+    _CURATED_TAGS.setdefault(_chinese, _name)
 
 
 def register(
@@ -43,7 +55,55 @@ def register(
     exporter: ListExporter,
     localization_store: LocalizationStore | None = None,
     personal_tags: PersonalTagStore | None = None,
+    danbooru_gateway: TagGateway | None = None,
+    mapping_store: MappingStore | None = None,
+    resolve_terms: Callable[[list[str]], dict[str, str]] | None = None,
 ) -> None:
+    def catalog_terms(terms: list[str]) -> dict[str, str]:
+        """Exact names from the Tag Database (what the chips show first), else the curated Chinese."""
+        found = {term: _CURATED_TAGS[term.strip()] for term in terms if term.strip() in _CURATED_TAGS}
+        if resolve_terms is not None:
+            found.update(resolve_terms(terms))
+        return found
+
+    def active_state() -> ActiveListResponse:
+        trigger, links = tag_list_store.get_trigger_of(tag_list_store.get_active_id())
+        return ActiveListResponse(
+            tags=tag_list_store.get_tags("positive"),
+            negative_tags=tag_list_store.get_tags("negative"),
+            weights=tag_list_store.get_weights(),
+            trigger=trigger,
+            trigger_links=links,
+        )
+
+    @app.get("/api/tag-list/state", response_model=ActiveListResponse)
+    def get_active_list() -> ActiveListResponse:
+        """Both sections, the weights and the LoRA Trigger Words of the active list."""
+        return active_state()
+
+    @app.put("/api/tag-list/trigger", response_model=TriggerResponse)
+    def set_trigger_words(request: TriggerRequest) -> TriggerResponse:
+        """Save the LoRA Trigger Words and link the terms that are tags (ADR 0018); exact matches only."""
+        text = request.text.strip()
+        unmatched: list[str] = []
+        tags: list[str] | None
+        try:
+            if danbooru_gateway is None:
+                raise DanbooruUnavailable("no tag gateway")
+            tags, unmatched = resolve(
+                text,
+                verify=danbooru_gateway.verify_tags,
+                mapping=mapping_store.get_mapping if mapping_store else lambda _term: None,
+                catalog=catalog_terms,
+            )
+        except DanbooruUnavailable as error:
+            # Keep the text and the links it already has; matching is retried on the next save.
+            logger.error("Trigger word lookup failed: %s", type(error).__name__)
+            tags = None
+        # Linking is not picking: it never counts as a recent tag (ADR 0016).
+        tag_list_store.set_trigger(text, tags)
+        return TriggerResponse(**active_state().model_dump(), unmatched=unmatched, linking_failed=tags is None)
+
     @app.get("/api/tag-list", response_model=TagListResponse)
     def get_tag_list() -> TagListResponse:
         return TagListResponse(tags=tag_list_store.get_tags())
@@ -59,41 +119,28 @@ def register(
         # Only a tag the user picked counts as used: not clearing, undo, imports or restores (ADR 0016).
         if personal_tags is not None:
             personal_tags.record_recent(request.tag)
-        return ActiveListResponse(
-            tags=tag_list_store.get_tags("positive"),
-            negative_tags=tag_list_store.get_tags("negative"),
-            weights=tag_list_store.get_weights(),
-        )
+        return active_state()
 
     @app.post("/api/tag-list/items/remove", response_model=ActiveListResponse)
     def remove_tag_from_list(request: RemoveTagRequest) -> ActiveListResponse:
         """Take one tag out of the active list in one step, so quick toggling never loses another change."""
         tag_list_store.remove_tag(request.tag)
-        return ActiveListResponse(
-            tags=tag_list_store.get_tags("positive"),
-            negative_tags=tag_list_store.get_tags("negative"),
-            weights=tag_list_store.get_weights(),
-        )
+        return active_state()
 
     @app.post("/api/tag-list/items/move", response_model=ActiveListResponse)
     def move_tag_in_list(request: MoveTagRequest) -> ActiveListResponse:
         """Reorder one tag within its section (drag and drop in the tray); earlier tags count more in a prompt."""
         tag_list_store.move_tag(request.tag, request.before)
-        return ActiveListResponse(
-            tags=tag_list_store.get_tags("positive"),
-            negative_tags=tag_list_store.get_tags("negative"),
-            weights=tag_list_store.get_weights(),
-        )
+        return active_state()
 
     @app.put("/api/tag-list/state", response_model=ActiveListResponse)
     def replace_active_list(request: ActiveListRequest) -> ActiveListResponse:
         """Replace the whole active list at once: 「清空」 sends it empty, 「復原」 sends it back."""
-        tag_list_store.replace_active(request.tags, request.negative_tags, request.weights)
-        return ActiveListResponse(
-            tags=tag_list_store.get_tags("positive"),
-            negative_tags=tag_list_store.get_tags("negative"),
-            weights=tag_list_store.get_weights(),
-        )
+        trigger = None
+        if request.trigger is not None:
+            trigger = (request.trigger.strip(), request.trigger_links or {})
+        tag_list_store.replace_active(request.tags, request.negative_tags, request.weights, trigger)
+        return active_state()
 
     @app.get("/api/tag-list/negative", response_model=TagListResponse)
     def get_negative_tag_list() -> TagListResponse:

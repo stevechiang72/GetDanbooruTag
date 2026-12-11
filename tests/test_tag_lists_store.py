@@ -79,8 +79,8 @@ def test_backup_includes_every_list_and_keeps_the_active_list_under_tag_list(tmp
 
     assert backup["tag_list"] == ["school_uniform"]
     assert backup["tag_lists"] == [
-        {"name": "預設", "tags": ["blue_hair"], "negative_tags": [], "weights": {}, "active": False},
-        {"name": "服裝", "tags": ["school_uniform"], "negative_tags": [], "weights": {}, "active": True},
+        {"name": "預設", "tags": ["blue_hair"], "negative_tags": [], "weights": {}, "trigger_words": "", "trigger_links": {}, "active": False},
+        {"name": "服裝", "tags": ["school_uniform"], "negative_tags": [], "weights": {}, "trigger_words": "", "trigger_links": {}, "active": True},
     ]
 
 

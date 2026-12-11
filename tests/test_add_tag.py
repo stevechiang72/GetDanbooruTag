@@ -25,7 +25,7 @@ def test_add_appends_a_tag_and_returns_the_whole_state():
     response = client.post("/api/tag-list/items", json={"tag": "Blue Hair"})
 
     assert response.status_code == 200
-    assert response.json() == {"tags": ["solo", "blue_hair"], "negative_tags": [], "weights": {"solo": 1.2}}
+    assert response.json() == {"tags": ["solo", "blue_hair"], "negative_tags": [], "weights": {"solo": 1.2}, "trigger": "", "trigger_links": {}}
 
 
 def test_adding_a_tag_twice_keeps_one_copy():
@@ -44,7 +44,7 @@ def test_adding_to_the_other_section_moves_the_tag_and_keeps_its_weight():
 
     response = client.post("/api/tag-list/items", json={"tag": "lowres", "section": "negative"})
 
-    assert response.json() == {"tags": [], "negative_tags": ["lowres"], "weights": {"lowres": 1.3}}
+    assert response.json() == {"tags": [], "negative_tags": ["lowres"], "weights": {"lowres": 1.3}, "trigger": "", "trigger_links": {}}
 
 
 def test_add_rejects_an_empty_tag():

@@ -6,6 +6,8 @@ const list = (tags: string[], weights: Record<string, number> = {}): ActiveList 
   tags,
   negative_tags: [],
   weights,
+  trigger: "",
+  trigger_links: {},
 });
 
 describe("undo history", () => {

@@ -31,6 +31,7 @@ def source(tmp_path):
     store.record_translation_misses(["twintails"])
     store.record_recent("long_hair")
     store.set_favorite("long_hair", True)
+    store.set_trigger("my_secret_lora, long hair", ["long_hair"])
     return store.database_path
 
 
@@ -53,10 +54,13 @@ def test_the_seed_keeps_the_tag_database_and_nothing_personal(source, tmp_path):
         "tag_translation_misses",
         "recent_tags",
         "favorite_tags",
+        "tag_list_trigger_links",
     ):
         assert rows(seed, table) == 0, table
     with sqlite3.connect(seed) as connection:
-        assert connection.execute("SELECT name, is_active FROM tag_lists").fetchall() == [(DEFAULT_TAG_LIST_NAME, 1)]
+        assert connection.execute("SELECT name, is_active, trigger_words FROM tag_lists").fetchall() == [
+            (DEFAULT_TAG_LIST_NAME, 1, "")
+        ]
         state = dict(connection.execute("SELECT key, value FROM tag_catalog_state").fetchall())
     assert set(state) == {"generation", "ready", "last_synced_at", "format"}
     assert SqliteStore(seed).get()["inference_provider"] == "strata"  # the default, not the developer's choice

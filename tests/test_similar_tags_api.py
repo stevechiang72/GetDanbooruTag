@@ -26,6 +26,9 @@ class FakeService:
         self.unavailable = unavailable
         self.asked: list[str] = []
 
+    def resolve_terms(self, terms):
+        return {}
+
     def similar_tags(self, tag: str):
         self.asked.append(tag)
         if self.unavailable:

@@ -90,6 +90,9 @@ def create_app(
         exporter=exporter,
         localization_store=localization_store,
         personal_tags=personal_tag_store,
+        danbooru_gateway=danbooru_gateway,
+        mapping_store=mapping_store,
+        resolve_terms=tag_database_service.resolve_terms if tag_database_service else None,
     )
     tag_lists.register(app, tag_list_store=tag_list_store, exporter=exporter)
     prompts.register(app, tag_list_store=tag_list_store, preset_store=preset_store, exporter=exporter)
