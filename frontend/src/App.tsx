@@ -5,10 +5,12 @@ import { SettingsModal } from "./SettingsModal";
 import { ChipGrid } from "./TagChip";
 import { TagListPanel } from "./TagListPanel";
 import { filterByGroup, groupCounts, groupHue, groupLabel, groupTags } from "./groups";
+import { changed, emptyHistory, record, redo, undo, type History } from "./history";
 import { moveBefore } from "./listOrder";
 import { databaseSummary, isDatabaseBusy } from "./tagDatabase";
 import { PROVIDER_NAMES } from "./types";
 import type {
+  ActiveList,
   Candidate,
   ChipSection,
   MyTags,
@@ -38,8 +40,6 @@ type LocalizationsPayload = {
   provider: Provider;
   localization_warning?: string | null;
 };
-
-type ActiveList = { tags: string[]; negative_tags: string[]; weights: Record<string, number> };
 
 /** 中間顯示搜尋類結果時的內容；null 表示顯示左側選到的分類。 */
 type Results = { kind: "suggest" | "search" | "describe"; query: string; items: Candidate[] };
@@ -72,6 +72,11 @@ export function App() {
   const [shelves, setShelves] = useState<Shelf[]>([]);
   const [shelvesReady, setShelvesReady] = useState(false);
   const [list, setList] = useState<ActiveList>({ tags: [], negative_tags: [], weights: {} });
+  // 最新的清單（含還沒重新繪製的變更）：連點時每一步都從上一步的結果算起，復原紀錄也從這裡取「改之前」。
+  const listRef = useRef<ActiveList>(list);
+  // 復原／重做（Ctrl+Z、Ctrl+Y）：只記作用中清單；換清單或從伺服器重新讀取時清空。
+  const [history, setHistory] = useState<History>(emptyHistory);
+  const historyRef = useRef<History>(emptyHistory);
   const [mode, setMode] = useState<Section>(() => (readPref("pickMode") === "negative" ? "negative" : "positive"));
   const [place, setPlace] = useState<Place | null>(null);
   const [content, setContent] = useState<ChipSection[]>([]);
@@ -85,8 +90,8 @@ export function App() {
   const [next, setNext] = useState<NextPicks | null>(null);
   const [info, setInfo] = useState<Record<string, Candidate>>({});
   const [message, setMessage] = useState("");
-  // 「清空重選」之前的清單：訊息還在、清單也還沒再改過時，可以一鍵復原。
-  const [undo, setUndo] = useState<{ list: ActiveList; message: string } | null>(null);
+  // 顯示在訊息列、旁邊附「復原」按鈕的訊息（清空之後）；清單再改過就不再顯示按鈕。
+  const [undoMessage, setUndoMessage] = useState("");
   const [showSettings, setShowSettings] = useState(false);
   // 最近用過與收藏（ADR 0016）；editingFavorites 是「我的收藏」頁的整理模式（點一下取消或加回收藏）。
   const [myTags, setMyTags] = useState<MyTags>({ recent: [], favorites: [], recent_limit: 0 });
@@ -416,15 +421,42 @@ export function App() {
     }
   }
 
-  async function reloadActiveList() {
+  /** 換上新的清單：ref 立刻更新，畫面跟著重新繪製。 */
+  function showList(next: ActiveList) {
+    listRef.current = next;
+    setList(next);
+  }
+
+  function setHistoryState(next: History) {
+    historyRef.current = next;
+    setHistory(next);
+  }
+
+  /** 記下一步（before 是改之前的清單）；key 相同的連續操作在短時間內併成一步。 */
+  function recordStep(before: ActiveList, label: string, key?: string) {
+    if (!changed(before, listRef.current)) return;
+    setHistoryState(record(historyRef.current, before, label, Date.now(), key));
+    setUndoMessage("");
+  }
+
+  /**
+   * 從伺服器重新讀取作用中清單。label 有值時（匯入）把讀取前的清單記成可復原的一步；
+   * 沒有時（換清單、還原備份、出錯）清空復原紀錄，因為那些紀錄屬於另一份清單或已不可信。
+   */
+  async function reloadActiveList(label?: string) {
+    const before = listRef.current;
     const [positive, negative, weighted] = await Promise.all([
       request<{ tags: string[] }>("/api/tag-list"),
       request<{ tags: string[] }>("/api/tag-list/negative"),
       request<{ weights: Record<string, number> }>("/api/tag-list/weights"),
     ]);
     listSequence.current += 1;
-    setUndo(null);
-    setList({ tags: positive.tags, negative_tags: negative.tags, weights: weighted.weights });
+    showList({ tags: positive.tags, negative_tags: negative.tags, weights: weighted.weights });
+    if (label) recordStep(before, label);
+    else {
+      setHistoryState(emptyHistory);
+      setUndoMessage("");
+    }
   }
 
   /** 畫面已先改好後送出清單變更：依序送出，只採用最後一個請求的結果；失敗就改回伺服器上的清單。 */
@@ -433,7 +465,7 @@ export function App() {
     void attempt(async () => {
       try {
         const state = await enqueueList(call);
-        if (state && sequence === listSequence.current) setList(state);
+        if (state && sequence === listSequence.current) showList(state);
       } catch (error) {
         await reloadActiveList().catch(() => undefined);
         throw error;
@@ -441,57 +473,109 @@ export function App() {
     });
   }
 
-  /** 一次換掉整份清單（清空或復原）：畫面先變，請求和其他清單變更一樣依序送出。 */
+  /** 一次換掉整份清單（清空、復原、重做、改權重）：畫面先變，請求和其他清單變更一樣依序送出。 */
   function replaceList(next: ActiveList) {
-    setList(next);
+    showList(next);
     sendList(() => request<ActiveList>("/api/tag-list/state", { method: "PUT", body: JSON.stringify(next) }));
   }
 
+  const nameOf = (tag: string) => info[tag]?.chinese_name?.trim() || tag;
+
   /** 調整已選 Tag 的順序（同一區內）：移到 before 前面，null 是移到最後。 */
   function moveTag(tag: string, before: string | null) {
-    setUndo(null);
-    setList(current => ({
-      ...current,
-      tags: moveBefore(current.tags, tag, before),
-      negative_tags: moveBefore(current.negative_tags, tag, before),
-    }));
+    const previous = listRef.current;
+    showList({
+      ...previous,
+      tags: moveBefore(previous.tags, tag, before),
+      negative_tags: moveBefore(previous.negative_tags, tag, before),
+    });
+    recordStep(previous, `調整「${nameOf(tag)}」的順序`);
     sendList(() =>
       request<ActiveList>("/api/tag-list/items/move", { method: "POST", body: JSON.stringify({ tag, before }) }),
     );
   }
 
-  function clearList() {
-    const count = list.tags.length + list.negative_tags.length;
-    if (!count) return;
-    const text = `已清空 ${count} 個 Tag，可以重新開始選了。`;
-    setUndo({ list, message: text });
-    setNext(null);
-    replaceList({ tags: [], negative_tags: [], weights: {} });
-    setMessage(text);
+  /** 設定一個 Tag 的權重（null 或 1 是還原）；連按＋／－會併成一步復原。 */
+  function setWeight(tag: string, weight: number | null) {
+    const previous = listRef.current;
+    const weights = { ...previous.weights };
+    if (weight === null || weight === 1) delete weights[tag];
+    else weights[tag] = weight;
+    replaceList({ ...previous, weights });
+    recordStep(previous, `調整「${nameOf(tag)}」的權重`, `weight:${tag}`);
   }
 
-  function undoClear() {
-    if (!undo) return;
-    replaceList(undo.list);
-    setUndo(null);
-    setMessage(`已復原 ${undo.list.tags.length + undo.list.negative_tags.length} 個 Tag。`);
+  function clearList() {
+    const previous = listRef.current;
+    const count = previous.tags.length + previous.negative_tags.length;
+    if (!count) return;
+    const text = `已清空 ${count} 個 Tag，可以重新開始選了。`;
+    setNext(null);
+    replaceList({ tags: [], negative_tags: [], weights: {} });
+    recordStep(previous, `清空 ${count} 個 Tag`);
+    setMessage(text);
+    setUndoMessage(text);
   }
+
+  function undoStep() {
+    const step = undo(historyRef.current, listRef.current, Date.now());
+    if (!step) return;
+    setHistoryState(step.history);
+    setUndoMessage("");
+    replaceList(step.list);
+    setMessage(`已復原：${step.label}。按 Ctrl+Y 可以重做。`);
+  }
+
+  function redoStep() {
+    const step = redo(historyRef.current, listRef.current, Date.now());
+    if (!step) return;
+    setHistoryState(step.history);
+    setUndoMessage("");
+    replaceList(step.list);
+    setMessage(`已重做：${step.label}。`);
+  }
+
+  // Ctrl+Z 復原、Ctrl+Y 或 Ctrl+Shift+Z 重做。正在輸入文字時留給輸入框自己的復原；設定視窗開著時不動清單。
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || showSettings) return;
+      // 只讓給真的在打字的欄位；點過的核取方塊、單選鈕、下拉選單沒有自己的復原，Ctrl+Z 照樣復原清單。
+      const target = event.target as HTMLElement | null;
+      const typing =
+        target instanceof HTMLTextAreaElement ||
+        target?.isContentEditable ||
+        (target instanceof HTMLInputElement && !["checkbox", "radio", "file", "button", "submit", "range", "color"].includes(target.type));
+      if (typing) return;
+      const key = event.key.toLowerCase();
+      if (key === "z" && !event.shiftKey) {
+        event.preventDefault();
+        undoStep();
+      } else if (key === "y" || (key === "z" && event.shiftKey)) {
+        event.preventDefault();
+        redoStep();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 
   const stateOf = (tag: string): Section | null =>
     list.tags.includes(tag) ? "positive" : list.negative_tags.includes(tag) ? "negative" : null;
 
   /** 加入或移除一個 Tag：畫面先變，請求依序送出（伺服器一次完成，連點也不會互相覆蓋）。 */
   function changeList(tag: string, action: "remove" | Section) {
-    setUndo(null);
-    setList(current => {
-      const tags = current.tags.filter(item => item !== tag);
-      const negative = current.negative_tags.filter(item => item !== tag);
-      const weights = { ...current.weights };
-      if (action === "remove") delete weights[tag];
-      if (action === "positive") tags.push(tag);
-      if (action === "negative") negative.push(tag);
-      return { tags, negative_tags: negative, weights };
-    });
+    const previous = listRef.current;
+    const tags = previous.tags.filter(item => item !== tag);
+    const negative = previous.negative_tags.filter(item => item !== tag);
+    const weights = { ...previous.weights };
+    if (action === "remove") delete weights[tag];
+    if (action === "positive") tags.push(tag);
+    if (action === "negative") negative.push(tag);
+    showList({ tags, negative_tags: negative, weights });
+    recordStep(
+      previous,
+      action === "remove" ? `移除「${nameOf(tag)}」` : `加入${action === "negative" ? "負面" : ""}「${nameOf(tag)}」`,
+    );
     // 伺服器在加入時記下「最近用過」；左側的數量跟著更新，已打開的「最近用過」頁不動。
     if (action !== "remove") {
       setMyTags(current => ({
@@ -725,8 +809,8 @@ export function App() {
           {message && (
             <p className="message" role="status">
               {message}
-              {undo?.message === message && (
-                <button type="button" className="undo" onClick={undoClear}>
+              {undoMessage === message && history.undo.length > 0 && (
+                <button type="button" className="undo" onClick={undoStep}>
                   復原
                 </button>
               )}
@@ -847,8 +931,13 @@ export function App() {
           canShowNext={Boolean(database?.similar_ready) || !offline}
           favorites={favoriteSet}
           onFavorite={setFavorite}
-          onWeights={weights => setList(current => ({ ...current, weights }))}
+          onWeight={setWeight}
+          canUndo={history.undo.at(-1)?.label ?? null}
+          canRedo={history.redo.at(-1)?.label ?? null}
+          onUndo={undoStep}
+          onRedo={redoStep}
           reload={reloadActiveList}
+          afterListChanges={enqueueList}
           setMessage={setMessage}
           attempt={attempt}
         />

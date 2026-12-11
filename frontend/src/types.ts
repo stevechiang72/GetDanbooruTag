@@ -12,6 +12,9 @@ export type Candidate = {
   localization_source?: "cache" | "ai_inference" | "catalog";
 };
 
+/** 作用中清單：正向、負面兩區（各自依順序）與權重。 */
+export type ActiveList = { tags: string[]; negative_tags: string[]; weights: Record<string, number> };
+
 /** 最近用過與收藏（ADR 0016）：Tag 名稱，新的在前；最近用過只保留 recent_limit 個。 */
 export type MyTags = { recent: string[]; favorites: string[]; recent_limit: number };
 

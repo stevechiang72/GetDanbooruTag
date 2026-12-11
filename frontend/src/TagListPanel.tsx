@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { createSerialQueue, readPref, request, writePref } from "./api";
+import { readPref, request, writePref } from "./api";
 import { groupHue, groupLabel, groupTags } from "./groups";
 import { anchorFor } from "./listOrder";
 import { compactCount } from "./TagChip";
@@ -88,8 +88,17 @@ type Props = {
   /** 收藏的 Tag（ADR 0016）與切換收藏。 */
   favorites: Set<string>;
   onFavorite: (tag: string, favorite: boolean) => void;
-  onWeights: (weights: Record<string, number>) => void;
-  reload: () => Promise<void>;
+  /** 設定一個 Tag 的權重（null 是還原為 1）；和其他清單變更一起依序送出，也能復原。 */
+  onWeight: (tag: string, weight: number | null) => void;
+  /** 下一步可以復原／重做的說明；沒有時是 null。 */
+  canUndo: string | null;
+  canRedo: string | null;
+  onUndo: () => void;
+  onRedo: () => void;
+  /** 從伺服器重新讀取作用中清單；給 label 時（匯入）讀取前的清單記成可復原的一步。 */
+  reload: (label?: string) => Promise<void>;
+  /** 等前面送出的清單變更都完成才執行（預覽要反映伺服器上已存好的清單）；isCurrent 為 false 時略過。 */
+  afterListChanges: <T>(task: () => Promise<T>, isCurrent: () => boolean) => Promise<T | undefined>;
   setMessage: (message: string) => void;
   attempt: (action: () => Promise<void>) => Promise<void>;
 };
@@ -181,8 +190,13 @@ export function TagListPanel({
   canShowNext,
   favorites,
   onFavorite,
-  onWeights,
+  onWeight,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
   reload,
+  afterListChanges,
   setMessage,
   attempt,
 }: Props) {
@@ -196,14 +210,14 @@ export function TagListPanel({
   const importInput = useRef<HTMLInputElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const analysisSequence = useRef(0);
-  const latestWeights = useRef(weights);
-  const weightSequence = useRef(0);
-  const [enqueueWeights] = useState(createSerialQueue);
   const [dragging, setDragging] = useState<Dragging | null>(null);
   // 拖放事件可能比重新繪製還快，判斷時讀 ref 而不是上一次繪製時的狀態。
   const draggingRef = useRef<Dragging | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const tagItems = useRef<HTMLDivElement>(null);
+  // 即時預覽複製出的 Prompt（與「複製」用同一個伺服器輸出，所以權重、跳脫、分類排序都一樣）。
+  const [preview, setPreview] = useState<{ positive: string; negative: string } | null>(null);
+  const previewSequence = useRef(0);
   const refocus = useRef<string | null>(null);
 
   // 用鍵盤移動後焦點留在同一顆 Tag 上（重新排列 DOM 時瀏覽器會讓它失去焦點）。
@@ -216,10 +230,6 @@ export function TagListPanel({
     );
     target?.querySelector<HTMLButtonElement>(".pick-name")?.focus();
   }, [tags, negativeTags]);
-
-  useEffect(() => {
-    latestWeights.current = weights;
-  }, [weights]);
 
   useEffect(() => {
     request<TagLists>("/api/tag-lists").then(setTagLists).catch(() => setMessage("無法讀取 Tag 清單列表。"));
@@ -255,6 +265,31 @@ export function TagListPanel({
     // 內容沒變（只調整權重或順序）時不必再查一次 Danbooru，所以用排序後的內容而非陣列本身當依賴。
   }, [[...tags].sort().join("|"), [...negativeTags].sort().join("|")]);
 
+  // 清單或輸出選項變了就在 300ms 後重新產生預覽；排在清單變更之後，所以不會顯示還沒存好的舊內容。
+  useEffect(() => {
+    const sequence = ++previewSequence.current;
+    if (!tags.length && !negativeTags.length) {
+      setPreview(null);
+      return;
+    }
+    const isCurrent = () => sequence === previewSequence.current;
+    const exportOf = (section: Section) =>
+      request<{ text: string }>(`/api/tag-list/export?${promptParams(section)}`).then(data => data.text);
+    const timer = window.setTimeout(() => {
+      afterListChanges(
+        () => Promise.all([tags.length ? exportOf("positive") : "", negativeTags.length ? exportOf("negative") : ""]),
+        isCurrent,
+      )
+        .then(texts => {
+          if (texts && isCurrent()) setPreview({ positive: texts[0], negative: texts[1] });
+        })
+        .catch(() => {
+          if (isCurrent()) setPreview(null);
+        });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [tags, negativeTags, weights, options]);
+
   const analysisByName = new Map((analysis?.tags ?? []).map(item => [item.name, item]));
   const activeList = tagLists?.lists.find(item => item.id === tagLists.active_id);
 
@@ -264,59 +299,31 @@ export function TagListPanel({
     writePref("promptOptions", JSON.stringify(next));
   }
 
-  function saveWeights(next: Record<string, number>) {
-    // 先更新畫面並記住最新值，連點時下一下才會從這一下的結果算起；請求依序送出，被更新的值取代的就不送。
-    latestWeights.current = next;
-    onWeights(next);
-    const sequence = ++weightSequence.current;
-    const isCurrent = () => sequence === weightSequence.current;
-    return attempt(async () => {
-      try {
-        const saved = await enqueueWeights(
-          () =>
-            request<{ weights: Record<string, number> }>("/api/tag-list/weights", {
-              method: "PUT",
-              body: JSON.stringify({ weights: next }),
-            }),
-          isCurrent,
-        );
-        if (saved && isCurrent()) onWeights(saved.weights);
-      } catch (error) {
-        // 沒存成功就改回伺服器上的權重，畫面不會顯示一個其實沒保存的值。
-        await reload().catch(() => undefined);
-        throw error;
-      }
-    });
-  }
-
   function adjustWeight(tag: string, delta: number) {
-    const current = latestWeights.current[tag] ?? 1;
-    const next = Math.min(WEIGHT_MAX, Math.max(WEIGHT_MIN, Math.round((current + delta) * 10) / 10));
-    const updated = { ...latestWeights.current };
-    if (next === 1) delete updated[tag];
-    else updated[tag] = next;
-    return saveWeights(updated);
+    const current = weights[tag] ?? 1;
+    onWeight(tag, Math.min(WEIGHT_MAX, Math.max(WEIGHT_MIN, Math.round((current + delta) * 10) / 10)));
   }
 
   function resetWeight(tag: string) {
-    const updated = { ...latestWeights.current };
-    delete updated[tag];
-    return saveWeights(updated);
+    onWeight(tag, null);
+  }
+
+  /** 複製與預覽共用的 Prompt 輸出參數。 */
+  function promptParams(section: Section): URLSearchParams {
+    const params = new URLSearchParams({ format: "prompt", section });
+    params.set("escape_parentheses", String(options.escapeParentheses));
+    params.set("spaces", String(options.spaces));
+    params.set("group", String(options.group));
+    const groupWeight = section === "positive" ? parseGroupWeight(options.groupWeight) : null;
+    if (groupWeight !== null) params.set("group_weight", String(groupWeight));
+    params.set("prefix", section === "positive" ? options.prefix : options.negativePrefix);
+    params.set("suffix", section === "positive" ? options.suffix : options.negativeSuffix);
+    return params;
   }
 
   function copy(format: "danbooru" | "prompt", section: Section = "positive", includeIds?: number[]) {
     return attempt(async () => {
-      const params = new URLSearchParams({ format });
-      if (format === "prompt") {
-        params.set("section", section);
-        params.set("escape_parentheses", String(options.escapeParentheses));
-        params.set("spaces", String(options.spaces));
-        params.set("group", String(options.group));
-        const groupWeight = section === "positive" ? parseGroupWeight(options.groupWeight) : null;
-        if (groupWeight !== null) params.set("group_weight", String(groupWeight));
-        params.set("prefix", section === "positive" ? options.prefix : options.negativePrefix);
-        params.set("suffix", section === "positive" ? options.suffix : options.negativeSuffix);
-      }
+      const params = format === "prompt" ? promptParams(section) : new URLSearchParams({ format });
       if (includeIds) params.set("include", includeIds.join(","));
       const path = includeIds ? "/api/tag-lists/export" : "/api/tag-list/export";
       const data = await request<{ text: string; unresolved?: string[] }>(`${path}?${params}`);
@@ -348,8 +355,8 @@ export function TagListPanel({
     return attempt(async () => {
       const text = await file.text();
       await request("/api/tag-list/import", { method: "POST", body: JSON.stringify({ text, mode: "merge" }) });
-      await reload();
-      setMessage("已合併匯入 Tag 清單並去除重複。");
+      await reload(`匯入「${file.name}」`);
+      setMessage("已合併匯入 Tag 清單並去除重複（Ctrl+Z 可以復原）。");
     });
   }
 
@@ -361,7 +368,7 @@ export function TagListPanel({
         headers: { "Content-Type": "image/png" },
         body: await file.arrayBuffer(),
       });
-      await reload();
+      await reload(`從圖片匯入「${file.name}」`);
       const skipped = data.skipped.length
         ? `，略過 ${data.skipped.length} 個查不到的詞（${data.skipped.slice(0, 5).join("、")}${data.skipped.length > 5 ? "…" : ""}）`
         : "";
@@ -626,11 +633,35 @@ export function TagListPanel({
         <h2>
           已選 <span>{tags.length}</span>
         </h2>
+        <span className="history-buttons">
+          <button
+            type="button"
+            className="ghost"
+            disabled={!canUndo}
+            aria-keyshortcuts="Control+Z"
+            title={canUndo ? `復原：${canUndo}（Ctrl+Z）` : "沒有可以復原的操作"}
+            aria-label={canUndo ? `復原：${canUndo}` : "復原"}
+            onClick={onUndo}
+          >
+            ↶
+          </button>
+          <button
+            type="button"
+            className="ghost"
+            disabled={!canRedo}
+            aria-keyshortcuts="Control+Y"
+            title={canRedo ? `重做：${canRedo}（Ctrl+Y）` : "沒有可以重做的操作"}
+            aria-label={canRedo ? `重做：${canRedo}` : "重做"}
+            onClick={onRedo}
+          >
+            ↷
+          </button>
+        </span>
         <button
           type="button"
           className="ghost clear-list"
           disabled={!tags.length && !negativeTags.length}
-          title="清空正向與負面 Tag，重新開始選（清空後可以復原）"
+          title="清空正向與負面 Tag，重新開始選（Ctrl+Z 可以復原）"
           onClick={onClear}
         >
           清空重選
@@ -693,6 +724,17 @@ export function TagListPanel({
         )}
       </div>
       <div className="copy-primary">
+        {preview && (
+          <output className="prompt-preview" aria-label="複製出來的 Prompt 預覽" aria-live="off">
+            {preview.positive && <span>{preview.positive}</span>}
+            {preview.negative && (
+              <span className="negative">
+                <b>負面：</b>
+                {preview.negative}
+              </span>
+            )}
+          </output>
+        )}
         <button className="primary" onClick={() => copy("prompt")} disabled={!tags.length}>
           複製 Prompt
         </button>
