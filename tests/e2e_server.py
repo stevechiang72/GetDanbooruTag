@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT))
 import uvicorn  # noqa: E402
 
 from backend.app.errors import DanbooruUnavailable  # noqa: E402
+from backend.app.lan import LanAccess  # noqa: E402
 from backend.app.main import create_app, serve_frontend  # noqa: E402
 from backend.app.memory import MemoryCredentialStore  # noqa: E402
 from backend.app.sqlite_store import SqliteStore  # noqa: E402
@@ -132,6 +133,7 @@ def create_full_app(database: Path):
         backup_store=store,
         personal_tag_store=store,
         example_images=MadeUpExamples(),
+        lan_access=LanAccess(store, store),
     )
     serve_frontend(app, ROOT / "frontend" / "dist")
     return app

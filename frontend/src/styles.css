@@ -589,6 +589,16 @@ input, select {
 .modal label { display: grid; gap: .35rem; margin: .8rem 0; color: #c9d2e2; }
 .modal p { color: #9faabd; font-size: .88rem; line-height: 1.5; }
 .modal .backup { grid-column: 1 / -1; align-self: start; }
+.lan-url { display: inline-block; margin: 0 .5rem .25rem 0; padding: .1rem .5rem; background: #0f141c; border-radius: 6px; color: #e6edf7; user-select: all; }
+.lan-code strong { font-size: 1.5rem; letter-spacing: .15em; color: #e6edf7; }
+.lan-restart { color: #e2b45c; }
+.lan-devices { list-style: none; margin: .8rem 0 0; padding: 0; display: grid; gap: .4rem; }
+.lan-devices li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+.lan-devices small { color: #9faabd; margin-inline-start: .35rem; }
+.pair-screen { min-height: 100dvh; display: grid; place-items: center; padding: 1rem; }
+.pair-screen form { display: grid; gap: .8rem; width: min(24rem, 100%); }
+.pair-screen input { font-size: 1.4rem; letter-spacing: .2em; text-align: center; }
+.pair-error { color: #f0a0a0; }
 .modal button + button { margin-inline-start: .5rem; }
 .modal .credentials { display: grid; gap: 1rem; align-self: center; }
 .modal .credentials .credential input { inline-size: 100%; margin-block-end: .6rem; }

@@ -15,7 +15,7 @@
 
 Run commands from the repository root unless noted otherwise.
 
-- `start.cmd` bootstraps `.venv` and `frontend/node_modules` when absent, builds the UI when `dist` is absent or older than `frontend/src`, then serves the app at `http://127.0.0.1:8766`.
+- `start.cmd` bootstraps `.venv` and `frontend/node_modules` when absent, builds the UI when `dist` is absent or older than `frontend/src`, then serves the app at `http://127.0.0.1:8766` (`python -m backend.app.serve`; it listens on every interface only when local network access is on, ADR 0024).
 - `py -3 -m venv .venv` and `.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt` create a development environment with runtime and test dependencies.
 - `.\.venv\Scripts\python.exe -m pytest` runs the complete backend suite. `tests/conftest.py` redirects `LOCALAPPDATA` to a temporary directory, so the tests never touch your real database. `.\.venv\Scripts\ruff.exe check .` flags unused and undefined names and `.\.venv\Scripts\mypy.exe` type-checks `backend/`.
 - `cd frontend; npm ci; npm run build` performs strict TypeScript checking and creates the production bundle; `npm test` runs the vitest unit tests. `npm run test:e2e` builds and runs the browser tests in `frontend/e2e/*.e2e.ts` (Playwright, using the installed Google Chrome) against `tests/e2e_server.py`, a throwaway app on a temporary database: the offline edition for `tray.e2e.ts`, and the full edition with a scripted AI and made-up example pictures for `full.e2e.ts`; nothing reaches Danbooru or an AI. Run it after changing the tray or other UI flows.

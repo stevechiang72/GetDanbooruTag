@@ -138,7 +138,7 @@ def test_plan_restore_never_mutates_its_inputs():
 
 
 def test_the_default_app_only_answers_requests_addressed_to_this_machine():
-    default = TestClient(create_default_app())
+    default = TestClient(create_default_app(), client=("127.0.0.1", 50000))
 
     assert default.get("/api/settings", headers={"host": "evil.example"}).status_code == 400
     assert default.get("/api/settings", headers={"host": "127.0.0.1:8766"}).status_code == 200

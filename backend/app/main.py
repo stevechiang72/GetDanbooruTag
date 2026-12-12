@@ -13,10 +13,10 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .constants import DEFAULT_TAG_LIST_NAME  # noqa: F401
 from .exporter import ListExporter
+from .lan import LanAccess, LanGuard
 from .memory import (  # noqa: F401
     MemoryCategoryStore,
     MemoryCredentialStore,
@@ -41,7 +41,7 @@ from .protocols import (  # noqa: F401
     TagGateway,
     TagListStore,
 )
-from .routes import examples, prompts, search, settings, tag_database, tag_list, tag_lists
+from .routes import examples, lan, prompts, search, settings, tag_database, tag_list, tag_lists
 from .tag_database import AiGate, GatedAiProvider, LocalTagGateway, SwitchingGateway, TagDatabaseService
 
 
@@ -60,6 +60,7 @@ def create_app(
     personal_tag_store: PersonalTagStore | None = None,
     tag_database_service: TagDatabaseService | None = None,
     example_images: ExampleImages | None = None,
+    lan_access: LanAccess | None = None,
     standalone: bool = False,
 ) -> FastAPI:
     """standalone builds the offline edition's routes (ADR 0015): no AI, no keys, no downloads."""
@@ -108,6 +109,9 @@ def create_app(
         backup_store=backup_store,
         standalone=standalone,
     )
+    if lan_access is not None and not standalone:
+        lan.register(app, lan=lan_access)
+        app.state.lan_access = lan_access
     return app
 
 
@@ -146,6 +150,7 @@ def create_default_app() -> FastAPI:
         backup_store=store,
         personal_tag_store=store,
         example_images=TagExamples(post_count=store.catalog_post_count, saved=store),
+        lan_access=LanAccess(store, store),
     )
 
     @asynccontextmanager
@@ -163,9 +168,8 @@ def create_default_app() -> FastAPI:
 
 
 def serve_frontend(app: FastAPI, frontend_dir: Path) -> None:
-    """Serve the built UI and accept only requests addressed to this machine."""
-    # Reject requests whose Host is not this machine, which blocks DNS-rebinding from web pages.
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+    """Serve the built UI. Requests from this machine pass; others only when paired (ADR 0024)."""
+    app.add_middleware(LanGuard, lan=getattr(app.state, "lan_access", None))
     if frontend_dir.exists():
         app.mount("/assets", StaticFiles(directory=frontend_dir / "assets"), name="assets")
 

@@ -1,0 +1,194 @@
+"""Local network access (ADR 0024): a pairing code turns a device into a paired device, a guard enforces it.
+
+Off by default. When the user turns it on and restarts, the server listens on every interface, but
+only a device that entered the one-time pairing code (and holds the cookie it was given) may use the
+API, and the settings, keys, backup and the tag database controls stay on this machine.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import ipaddress
+import secrets
+import socket
+import time
+from collections.abc import Callable
+from typing import Any
+
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from .protocols import LanDeviceStore, SettingsStore
+
+COOKIE_NAME = "lan_token"
+SETTING_KEY = "lan_enabled"
+PAIRING_SECONDS = 300
+MAX_PAIRING_ATTEMPTS = 5
+MAX_DEVICE_NAME = 40
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
+# Routes that never answer a paired device: only this machine configures the app.
+LOCAL_ONLY_PREFIXES = ("/api/credentials", "/api/backup")
+LOCAL_ONLY_WRITES = ("/api/settings", "/api/tag-database")
+# A device that has not paired yet may load the page and ask these two questions, nothing else.
+OPEN_PATHS = frozenset({"/api/lan/session", "/api/lan/pair"})
+
+
+def is_loopback(address: str) -> bool:
+    try:
+        return ipaddress.ip_address(address).is_loopback
+    except ValueError:
+        return False
+
+
+def request_token(request: Request) -> str | None:
+    """The pairing token: the browser's cookie, or `Authorization: Bearer` for a program such as the ComfyUI node."""
+    header = request.headers.get("authorization", "")
+    if header[:7].lower() == "bearer ":
+        return header[7:].strip()
+    return request.cookies.get(COOKIE_NAME)
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def lan_addresses() -> list[str]:
+    """This machine's private IPv4 addresses, the ones another device on the network can reach."""
+    found: set[str] = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            found.add(str(info[4][0]))
+    except OSError:
+        pass
+    try:
+        # Connecting a UDP socket sends nothing; it only makes the OS choose the outgoing interface.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("10.255.255.255", 1))
+            found.add(str(probe.getsockname()[0]))
+    except OSError:
+        pass
+    return sorted(address for address in found if ipaddress.ip_address(address).is_private and not is_loopback(address))
+
+
+class LanAccess:
+    """The on/off setting, the one pending pairing code, and the paired devices."""
+
+    def __init__(
+        self, settings: SettingsStore, devices: LanDeviceStore, *, clock: Callable[[], float] = time.time
+    ) -> None:
+        self._settings = settings
+        self._devices = devices
+        self._clock = clock
+        self._code: str | None = None
+        self._expires = 0.0
+        self._failures = 0
+
+    def enabled(self) -> bool:
+        return self._settings.get().get(SETTING_KEY) == "1"
+
+    def set_enabled(self, value: bool) -> None:
+        self._settings.update({SETTING_KEY: "1" if value else "0"})
+        if not value:
+            self._code = None
+
+    def start_pairing(self) -> tuple[str, int]:
+        self._code = f"{secrets.randbelow(10**8):08d}"
+        self._expires = self._clock() + PAIRING_SECONDS
+        self._failures = 0
+        return self._code, PAIRING_SECONDS
+
+    def pair(self, code: str, name: str) -> str | None:
+        """The new device's token when the code is the pending one, else None. Five misses cancel the code."""
+        if self._code is None or self._clock() > self._expires:
+            self._code = None
+            return None
+        if not secrets.compare_digest(code.strip(), self._code):
+            self._failures += 1
+            if self._failures >= MAX_PAIRING_ATTEMPTS:
+                self._code = None
+            return None
+        self._code = None
+        token = secrets.token_urlsafe(32)
+        self._devices.add_lan_device(name.strip()[:MAX_DEVICE_NAME] or "未命名裝置", hash_token(token), self._clock())
+        return token
+
+    def is_paired(self, token: str | None) -> bool:
+        return bool(token) and self._devices.has_lan_device(hash_token(token or ""))
+
+    def devices(self) -> list[dict[str, Any]]:
+        return self._devices.list_lan_devices()
+
+    def revoke(self, device_id: int) -> bool:
+        return self._devices.remove_lan_device(device_id)
+
+
+def host_name(scope: Scope) -> str:
+    """The Host header without its port (and without brackets for an IPv6 literal)."""
+    for key, value in scope["headers"]:
+        if key == b"host":
+            host = value.decode("latin-1")
+            return host[1 : host.index("]")] if host.startswith("[") else host.rsplit(":", 1)[0]
+    return ""
+
+
+def is_private_literal(host: str) -> bool:
+    """Only an address typed as an IP, never a name: a name could be a DNS-rebinding page's."""
+    try:
+        return ipaddress.ip_address(host).is_private
+    except ValueError:
+        return False
+
+
+def is_local_only(method: str, path: str) -> bool:
+    if path.startswith("/api/lan") and path not in OPEN_PATHS:
+        return True
+    if path.startswith(LOCAL_ONLY_PREFIXES):
+        return True
+    return method not in ("GET", "HEAD") and path.startswith(LOCAL_ONLY_WRITES)
+
+
+class LanGuard:
+    """Pure ASGI middleware: this machine as before, everything else only when paired."""
+
+    def __init__(self, app: ASGIApp, lan: LanAccess | None = None) -> None:
+        self.app = app
+        self.lan = lan
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        client = (scope.get("client") or ("", 0))[0]
+        host = host_name(scope)
+        denial = self.deny_loopback(host) if is_loopback(client) else self.deny_remote(scope, host)
+        if denial is None:
+            await self.app(scope, receive, send)
+        elif scope["type"] == "http":
+            await denial(scope, receive, send)
+        else:
+            await send({"type": "websocket.close", "code": 1008})
+
+    @staticmethod
+    def deny_loopback(host: str) -> JSONResponse | None:
+        # Rejecting any other Host blocks DNS-rebinding from web pages (ADR 0002).
+        return None if host in LOOPBACK_HOSTS else JSONResponse({"detail": "Invalid host header"}, status_code=400)
+
+    def deny_remote(self, scope: Scope, host: str) -> JSONResponse | None:
+        if self.lan is None or not self.lan.enabled():
+            return JSONResponse({"detail": "區域網路連線未開啟。"}, status_code=403)
+        if not is_private_literal(host):
+            return JSONResponse({"detail": "請用 IP 位址連線。"}, status_code=400)
+        request = Request(scope)
+        path, method = request.url.path, request.method
+        is_page = method in ("GET", "HEAD") and (path == "/" or path.startswith("/assets/"))
+        if is_page or path in OPEN_PATHS:
+            return None
+        if not self.lan.is_paired(request_token(request)):
+            return JSONResponse({"detail": "此裝置尚未配對。"}, status_code=401)
+        if is_local_only(method, path):
+            return JSONResponse({"detail": "這項設定只能在執行程式的電腦上操作。"}, status_code=403)
+        origin = request.headers.get("origin")
+        if method not in ("GET", "HEAD") and origin and origin.split("://", 1)[-1] != request.headers.get("host"):
+            return JSONResponse({"detail": "來源不符。"}, status_code=403)
+        return None

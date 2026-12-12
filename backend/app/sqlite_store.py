@@ -169,6 +169,14 @@ class SqliteStore(CatalogStoreMixin):
         )
 
     @staticmethod
+    def _migration_11_lan_devices(connection: sqlite3.Connection) -> None:
+        # Devices paired for local network access (ADR 0024). Only a hash of each device's token is kept.
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS lan_devices (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,"
+            " token_hash TEXT NOT NULL UNIQUE, created_at REAL NOT NULL)"
+        )
+
+    @staticmethod
     def _migration_7_chinese_fold(connection: sqlite3.Connection) -> None:
         # Traditional and Simplified compare as one (ADR 0019): a folded copy of each Chinese and other name.
         refold_chinese(connection)
@@ -664,6 +672,26 @@ class SqliteStore(CatalogStoreMixin):
             ).fetchone()
         return [str(url) for url in json.loads(row["urls"])] if row else None
 
+    def add_lan_device(self, name: str, token_hash: str, created_at: float) -> int:
+        with self._connect() as connection:
+            cursor = connection.execute(
+                "INSERT INTO lan_devices(name, token_hash, created_at) VALUES (?, ?, ?)", (name, token_hash, created_at)
+            )
+            return int(cursor.lastrowid or 0)
+
+    def has_lan_device(self, token_hash: str) -> bool:
+        with self._connect() as connection:
+            return connection.execute("SELECT 1 FROM lan_devices WHERE token_hash = ?", (token_hash,)).fetchone() is not None
+
+    def list_lan_devices(self) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute("SELECT id, name, created_at FROM lan_devices ORDER BY id").fetchall()
+        return [dict(row) for row in rows]
+
+    def remove_lan_device(self, device_id: int) -> bool:
+        with self._connect() as connection:
+            return connection.execute("DELETE FROM lan_devices WHERE id = ?", (device_id,)).rowcount > 0
+
     def save_example_urls(self, tag: str, urls: list[str], saved_at: float, older_than: float) -> None:
         with self._connect() as connection:
             connection.execute("DELETE FROM tag_example_lists WHERE saved_at < ?", (older_than,))
@@ -775,6 +803,7 @@ SqliteStore.MIGRATIONS = [
     SqliteStore._migration_8_lora_presets,
     SqliteStore._migration_9_traditional_names,
     SqliteStore._migration_10_example_lists,
+    SqliteStore._migration_11_lan_devices,
 ]
 
 

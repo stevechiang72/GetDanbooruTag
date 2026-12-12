@@ -98,6 +98,46 @@ test("the settings window is a real dialog: it holds focus, closes on Esc and gi
   await expect(opener).toBeFocused();
 });
 
+test("local network access is off by default; turning it on says a restart is needed and offers no pairing yet", async ({ page }) => {
+  await page.getByRole("button", { name: "設定", exact: true }).click();
+  const toggle = page.getByRole("checkbox", { name: "開啟區域網路連線" });
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await expect(page.getByText("重新執行 start.cmd 才會生效")).toBeVisible();
+  // 伺服器還沒有改成接受其他裝置，所以不能新增裝置。
+  await expect(page.getByRole("button", { name: "新增裝置" })).toHaveCount(0);
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await expect(page.getByText("重新執行 start.cmd 才會生效")).toHaveCount(0);
+});
+
+test("a device on the network sees the pairing screen, and after pairing has no settings button", async ({ page }) => {
+  let paired = false;
+  await page.route("**/api/lan/session", route =>
+    route.fulfill({ json: { local: false, paired } }),
+  );
+  await page.route("**/api/lan/pair", route => {
+    const code = route.request().postDataJSON().code;
+    if (code !== "12345678") return route.fulfill({ status: 403, json: { detail: "配對碼不正確或已失效，請在電腦上重新產生。" } });
+    paired = true;
+    return route.fulfill({ json: { paired: true } });
+  });
+  await page.reload();
+  const code = page.getByRole("textbox", { name: "配對碼" });
+  await expect(code).toBeVisible();
+  await expect(page.getByRole("button", { name: "設定", exact: true })).toHaveCount(0);
+
+  await code.fill("00000000");
+  await page.getByRole("button", { name: "配對", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("配對碼不正確");
+
+  await code.fill("12345678");
+  await page.getByRole("button", { name: "配對", exact: true }).click();
+  await expect(chip(page, "long_hair")).toBeVisible();
+  await expect(page.getByRole("button", { name: "設定", exact: true })).toHaveCount(0);
+});
+
 test("a search the Tag Database cannot answer is guessed by the AI, and only real tags are offered", async ({ page }) => {
   const search = page.getByRole("combobox", { name: "找 Tag" });
   await search.fill(AI_QUERY);

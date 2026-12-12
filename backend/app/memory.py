@@ -186,6 +186,28 @@ class MemoryPresetStore:
         self._lora.pop(name, None)
 
 
+class MemoryLanDeviceStore:
+    def __init__(self) -> None:
+        self._devices: dict[int, dict[str, Any]] = {}
+        self._next = 1
+
+    def add_lan_device(self, name: str, token_hash: str, created_at: float) -> int:
+        device_id, self._next = self._next, self._next + 1
+        self._devices[device_id] = {"id": device_id, "name": name, "token_hash": token_hash, "created_at": created_at}
+        return device_id
+
+    def has_lan_device(self, token_hash: str) -> bool:
+        return any(device["token_hash"] == token_hash for device in self._devices.values())
+
+    def list_lan_devices(self) -> list[dict[str, Any]]:
+        return [
+            {"id": d["id"], "name": d["name"], "created_at": d["created_at"]} for d in self._devices.values()
+        ]
+
+    def remove_lan_device(self, device_id: int) -> bool:
+        return self._devices.pop(device_id, None) is not None
+
+
 class MemorySettingsStore:
     def __init__(self) -> None:
         self._settings = {

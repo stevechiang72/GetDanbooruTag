@@ -30,6 +30,20 @@
 
 每次執行工作流程時都會重新讀取清單，所以在 Tag Explorer 修改清單後直接再按一次 Queue 就會生效。
 
+## ComfyUI 在另一台電腦
+
+Tag Explorer 預設只接受本機。ComfyUI 在區網的另一台電腦時：
+
+1. 在 Tag Explorer 所在的電腦，到「設定 → 區域網路連線」開啟（要重新執行 `start.cmd`），再按「新增裝置」取得 8 位數配對碼。
+2. 在 ComfyUI 那台電腦的 PowerShell 換出 token（位址換成設定裡顯示的網址，`code` 填配對碼，5 分鐘內有效、只能用一次）：
+
+   ```powershell
+   (Invoke-RestMethod -Method Post http://192.168.1.20:8766/api/lan/pair -ContentType application/json -Body '{"code":"12345678","name":"ComfyUI","return_token":true}').token
+   ```
+3. 啟動 ComfyUI 前設定環境變數 `DANBOORU_TAG_EXPLORER_TOKEN` 為這個 token，並設定 `DANBOORU_TAG_EXPLORER_URL` 與節點的 `base_url` 為同一個網址。
+
+token 刻意不放在節點的輸入欄位，因為輸入欄位會存進工作流程檔和 ComfyUI 產生的 PNG。token 和手機配對一樣會出現在設定的裝置清單裡，按「移除」就會失效。連線沒有加密，請只在信任的網路使用（ADR 0024）。
+
 ## 疑難排解
 
 - 「無法連線至 Danbooru Tag Explorer」：確認 `start.cmd` 正在執行，且 `base_url` 的連接埠正確。

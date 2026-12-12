@@ -23,7 +23,8 @@ import { useSearch } from "./useSearch";
 import { useShortcuts } from "./useShortcuts";
 import type { Candidate, MyTags, Section, Settings, Shelf, TagDatabaseStatus, TagGroup } from "./types";
 
-export function App() {
+/** local：false 表示這是從區域網路連進來的裝置，設定只在執行程式的電腦上開放（ADR 0024）。 */
+export function App({ local = true }: { local?: boolean }) {
   const [groups, setGroups] = useState<TagGroup[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [database, setDatabase] = useState<TagDatabaseStatus | null>(null);
@@ -236,14 +237,16 @@ export function App() {
           onSubmit={() => void search.search()}
           onKeyDown={event => search.onKey(event, toggle)}
         />
-        {databaseSummary(database) && (
+        {local && databaseSummary(database) && (
           <button type="button" className="link database-summary" onClick={() => setShowSettings(true)}>
             {databaseSummary(database)}
           </button>
         )}
-        <button type="button" className="settings" onClick={() => setShowSettings(true)}>
-          設定
-        </button>
+        {local && (
+          <button type="button" className="settings" onClick={() => setShowSettings(true)}>
+            設定
+          </button>
+        )}
       </header>
       <div
         className="workspace"

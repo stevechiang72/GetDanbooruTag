@@ -6,6 +6,11 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     if (error instanceof DOMException && error.name === "AbortError") throw error;
     throw new Error("無法連線至本機服務，請確認程式仍在執行。");
   }
+  if (response.status === 401) {
+    // 這台裝置的配對被移除了：重新載入會回到配對畫面。
+    location.reload();
+    throw new Error("此裝置的配對已失效，請重新配對。");
+  }
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     throw new Error(describeError(body.detail));

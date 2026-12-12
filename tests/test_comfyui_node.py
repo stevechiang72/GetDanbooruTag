@@ -19,11 +19,13 @@ class StubServer:
 
     def __init__(self, status: int = 200, body: dict | None = None, paths: dict[str, dict] | None = None):
         self.requests: list[str] = []
+        self.authorizations: list[str | None] = []
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 outer.requests.append(self.path)
+                outer.authorizations.append(self.headers.get("Authorization"))
                 answer = (paths or {}).get(urlparse(self.path).path, body)
                 payload = json.dumps(answer if answer is not None else {"positive": "1girl", "negative": "lowres"})
                 self.send_response(status)
@@ -154,3 +156,24 @@ def test_the_picked_lists_and_preset_are_asked_for_in_order(stub):
         node.fetch("（作用中清單）", "（預設選項）", server.url, tag_list_2="服裝", tag_list_3="（不使用）")
     changed = DanbooruTagListPicker.IS_CHANGED()
     assert changed != changed
+
+
+def test_the_token_from_the_environment_is_sent_as_a_bearer_header(stub, monkeypatch):
+    server = stub()
+    monkeypatch.setenv("DANBOORU_TAG_EXPLORER_TOKEN", " secret-token ")
+    fetch_prompts(server.url, "", [])
+    assert server.authorizations == ["Bearer secret-token"]
+
+
+def test_without_a_token_no_authorization_header_is_sent(stub, monkeypatch):
+    server = stub()
+    monkeypatch.delenv("DANBOORU_TAG_EXPLORER_TOKEN", raising=False)
+    fetch_prompts(server.url, "", [])
+    assert server.authorizations == [None]
+
+
+def test_an_unpaired_refusal_says_how_to_set_the_token(stub, monkeypatch):
+    server = stub(status=401, body={"detail": "此裝置尚未配對。"})
+    monkeypatch.delenv("DANBOORU_TAG_EXPLORER_TOKEN", raising=False)
+    with pytest.raises(RuntimeError, match="DANBOORU_TAG_EXPLORER_TOKEN"):
+        fetch_prompts(server.url, "", [])

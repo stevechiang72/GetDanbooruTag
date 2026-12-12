@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { request } from "./api";
+import { LanSection } from "./LanSection";
 import type { Provider, Settings, TagDatabaseStatus } from "./types";
 
 type KeyProvider = "gemini" | "openrouter";
@@ -358,6 +359,7 @@ export function SettingsModal({
           </p>
         </div>
       )}
+      {!standalone && <LanSection attempt={attempt} />}
       <div className="credential backup">
         <h3>個人資料備份</h3>
         <p>備份包含本機對應、所有 Tag 清單、Prompt 預設與設定，不含 API Key 與快取。還原只會新增，不會覆蓋現有資料。</p>

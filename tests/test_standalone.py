@@ -196,7 +196,7 @@ def test_the_standalone_app_answers_without_any_network_or_ai(source, tmp_path, 
     build_seed(source, seed)
     # The app only accepts requests addressed to this machine.
     app = create_standalone_app(prepare_database(data, seed), tmp_path / "no-frontend")
-    client = TestClient(app, base_url="http://127.0.0.1")
+    client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
 
     status = client.get("/api/tag-database").json()
     assert status["standalone"] is True and status["ready"] is True and status["similar_ready"] is True
@@ -220,7 +220,9 @@ def test_the_standalone_app_answers_without_any_network_or_ai(source, tmp_path, 
     # Recent and Favorite Tags are kept in the edition's own database (ADR 0016), not in memory.
     client.put("/api/my-tags/favorites", json={"tag": "twintails", "favorite": True})
     reopened = TestClient(
-        create_standalone_app(data / DATABASE_NAME, tmp_path / "no-frontend"), base_url="http://127.0.0.1"
+        create_standalone_app(data / DATABASE_NAME, tmp_path / "no-frontend"),
+        base_url="http://127.0.0.1",
+        client=("127.0.0.1", 50000),
     ).get("/api/my-tags").json()
     assert reopened["recent"] == ["twintails"] and reopened["favorites"] == ["twintails"]
     assert client.get("/api/tag-list/analysis").json()["tags"][0]["name"] == "twintails"
