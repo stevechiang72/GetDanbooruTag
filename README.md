@@ -89,5 +89,5 @@ npm run test:e2e                          # 介面測試（用已安裝的 Googl
 ```
 
 - 後端是 FastAPI（`backend/app`），前端是 React + TypeScript + Vite（`frontend/src`），資料存在一個 SQLite 檔。
-- 離線版用 `build_standalone.cmd` 打包，需要先有一份下載完成的本機 Tag 資料庫。
+- 離線版用 `build_standalone.cmd` 打包，需要先有一份下載完成的本機 Tag 資料庫。Tag 資料超過 7 天時會停下來提醒先更新（確定要用舊資料就加 `--allow-old-data`）；發布說明裡關於 Tag 資料的段落會寫在 `dist-standalone\release-notes-data.md`。
 - 用語定義在 [CONTEXT.md](CONTEXT.md)，設計決策在 [docs/adr](docs/adr)，開發規範在 [AGENTS.md](AGENTS.md)。

@@ -13,12 +13,14 @@ import logging
 import os
 import shutil
 import sqlite3
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 
 from fastapi import FastAPI
 
-from .constants import DEFAULT_TAG_LIST_NAME
+from .constants import DEFAULT_TAG_LIST_NAME, TAG_DATABASE_MAX_AGE
 from .main import create_app, serve_frontend
 from .memory import MemoryCredentialStore
 from .sqlite_store import SqliteStore, refold_chinese
@@ -140,6 +142,37 @@ def build_seed(source: Path, target: Path) -> dict[str, int]:
     with sqlite3.connect(target) as connection:
         counts["localizations"] = connection.execute("SELECT COUNT(*) FROM tag_localizations").fetchone()[0]
     return counts
+
+
+def seed_report(seed: Path, now: float | None = None) -> dict[str, Any]:
+    """How fresh and how big a seed's Tag data is, for the build's check and the release notes."""
+    reader = sqlite3.connect(f"{seed.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        synced = float(reader.execute("SELECT value FROM tag_catalog_state WHERE key = 'last_synced_at'").fetchone()[0])
+        tags = reader.execute("SELECT COUNT(*) FROM tag_catalog").fetchone()[0]
+        localizations = reader.execute("SELECT COUNT(*) FROM tag_localizations").fetchone()[0]
+    finally:
+        reader.close()
+    age = (time.time() if now is None else now) - synced
+    return {
+        "date": datetime.fromtimestamp(synced).strftime("%Y-%m-%d"),
+        "age_days": int(age // 86400),
+        # Older than the full edition's own automatic update: the full app has newer data waiting.
+        "stale": age > TAG_DATABASE_MAX_AGE,
+        "tags": tags,
+        "localizations": localizations,
+    }
+
+
+def data_release_notes(report: dict[str, Any]) -> str:
+    """The release notes' section about the bundled Tag data, in Traditional Chinese like the rest of them."""
+    return (
+        f"## 內附的 Tag 資料庫（{report['date']}）\n\n"
+        f"- {report['tags']:,} 個 Tag：一般與 meta Tag 全部、角色與作品 Tag（貼文 100 以上），"
+        "連同別名、其他語言名稱、Danbooru 的 Tag 群組頁與上下層關係。\n"
+        f"- {report['localizations']:,} 個中文名稱（繁體），涵蓋所有貼文 100 以上的一般 Tag。\n"
+        "- 畫師與冷門角色不在資料庫中。\n"
+    )
 
 
 def prepare_database(data_dir: Path, seed: Path) -> Path:

@@ -1,4 +1,9 @@
+import os
 import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -10,8 +15,10 @@ from backend.app.standalone import (
     DATABASE_NAME,
     build_seed,
     create_standalone_app,
+    data_release_notes,
     prepare_database,
     refresh_tag_database,
+    seed_report,
 )
 from tests.test_tag_database import SimilarDownloader, make
 
@@ -230,3 +237,61 @@ def test_the_standalone_app_answers_without_any_network_or_ai(source, tmp_path, 
     ]:
         response = client.request(method.upper(), path, json=body)
         assert response.status_code == 409, path
+
+
+def synced(path, when):
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE tag_catalog_state SET value = ? WHERE key = 'last_synced_at'", (str(when),))
+
+
+def test_the_seed_report_says_how_old_and_how_big_the_tag_data_is(source, tmp_path):
+    seed = tmp_path / "seed" / DATABASE_NAME
+    counts = build_seed(source, seed)
+    synced_at = time.mktime((2026, 12, 10, 14, 0, 0, 0, 0, -1))
+    synced(seed, synced_at)
+
+    fresh = seed_report(seed, now=synced_at + 2 * 86400)
+    assert fresh == {
+        "date": "2026-12-10",
+        "age_days": 2,
+        "stale": False,
+        "tags": counts["tags"],
+        "localizations": counts["localizations"],
+    }
+    assert seed_report(seed, now=synced_at + 8 * 86400)["stale"]
+
+    notes = data_release_notes({**fresh, "tags": 140535, "localizations": 25308})
+    assert notes.startswith("## 內附的 Tag 資料庫（2026-12-10）")
+    assert "140,535 個 Tag" in notes and "25,308 個中文名稱" in notes
+
+
+def run_build_seed(source, target, *options):
+    script = Path(__file__).resolve().parents[1] / "standalone" / "build_seed.py"
+    return subprocess.run(
+        [sys.executable, str(script), *options, str(source), str(target)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        # LOCALAPPDATA is the tests' temporary folder (conftest), so the script never sees your database.
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+    )
+
+
+def test_building_with_old_tag_data_stops_unless_asked_and_writes_the_notes(source, tmp_path):
+    synced(source, time.time() - 10 * 86400)
+    target = tmp_path / "build" / "seed" / DATABASE_NAME
+    notes = tmp_path / "build" / "release-notes-data.md"
+
+    stopped = run_build_seed(source, target)
+    assert stopped.returncode != 0
+    assert "10 天" in stopped.stderr and "--allow-old-data" in stopped.stderr
+    assert not notes.exists()
+
+    built = run_build_seed(source, target, "--allow-old-data")
+    assert built.returncode == 0, built.stderr
+    assert notes.read_text(encoding="utf-8").startswith("## 內附的 Tag 資料庫（")
+
+    synced(source, time.time())
+    notes.unlink()
+    assert run_build_seed(source, target).returncode == 0
+    assert notes.exists()

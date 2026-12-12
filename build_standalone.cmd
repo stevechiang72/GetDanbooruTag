@@ -2,6 +2,7 @@
 rem Build the standalone (offline) edition: dist-standalone\DanbooruTagExplorer\DanbooruTagExplorer.exe and a zip.
 rem Paths given to PyInstaller are absolute because it resolves them from the spec folder.
 rem The seed is made from your own local Tag Database without any lists, settings or keys (ADR 0015).
+rem It stops when that Tag data is older than 7 days; build_standalone.cmd --allow-old-data builds anyway.
 setlocal
 cd /d "%~dp0"
 if not exist ".venv\Scripts\python.exe" (
@@ -13,7 +14,7 @@ cd frontend
 if not exist "node_modules" call npm ci || goto :error
 call npm run build || goto :error
 cd ..
-.venv\Scripts\python.exe standalone\build_seed.py || goto :error
+.venv\Scripts\python.exe standalone\build_seed.py %* || goto :error
 .venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onedir --windowed ^
   --name DanbooruTagExplorer ^
   --paths "%CD%" ^
@@ -25,8 +26,10 @@ cd ..
   --distpath dist-standalone ^
   "%CD%\standalone\launcher.py" || goto :error
 powershell -NoProfile -Command "Compress-Archive -Force -Path 'dist-standalone\DanbooruTagExplorer' -DestinationPath 'dist-standalone\DanbooruTagExplorer-offline.zip'" || goto :error
+copy /y "build\standalone\release-notes-data.md" "dist-standalone\release-notes-data.md" >nul || goto :error
 echo.
 echo Built dist-standalone\DanbooruTagExplorer\DanbooruTagExplorer.exe and dist-standalone\DanbooruTagExplorer-offline.zip
+echo The release notes' Tag data section is in dist-standalone\release-notes-data.md
 goto :end
 :error
 echo.
