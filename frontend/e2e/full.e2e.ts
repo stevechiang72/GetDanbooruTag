@@ -81,6 +81,21 @@ test("turning examples off in the settings stops them", async ({ page }) => {
   await expect(examples(page, "smile")).toBeHidden();
 });
 
+test("the settings window is a real dialog: it holds focus, closes on Esc and gives focus back", async ({ page }) => {
+  const opener = page.getByRole("button", { name: "設定", exact: true });
+  await opener.click();
+  const dialog = page.getByRole("dialog", { name: "設定" });
+  await expect(dialog).toBeVisible();
+
+  // Tab 一直按也出不了視窗。
+  for (let press = 0; press < 40; press += 1) await page.keyboard.press("Tab");
+  expect(await page.evaluate(() => Boolean(document.activeElement?.closest("dialog")))).toBe(true);
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(opener).toBeFocused();
+});
+
 test("a search the Tag Database cannot answer is guessed by the AI, and only real tags are offered", async ({ page }) => {
   const search = page.getByRole("combobox", { name: "找 Tag" });
   await search.fill(AI_QUERY);

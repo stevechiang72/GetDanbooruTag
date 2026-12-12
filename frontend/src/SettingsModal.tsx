@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { request } from "./api";
 import type { Provider, Settings, TagDatabaseStatus } from "./types";
 
@@ -82,6 +82,14 @@ export function SettingsModal({
     }
   }
   const form = useRef<HTMLFormElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    dialog.current?.showModal();
+    // 關閉後焦點回到打開它的按鈕。
+    return () => opener?.focus();
+  }, []);
   const restoreInput = useRef<HTMLInputElement>(null);
 
   function currentValues() {
@@ -180,7 +188,8 @@ export function SettingsModal({
   }
 
   return (
-    <div className="modal">
+    // 原生 dialog：showModal() 讓焦點留在視窗內、背後的頁面不能操作，Esc 會關閉。
+    <dialog className="modal" ref={dialog} aria-label={standalone ? "設定（離線版）" : "設定"} onClose={onClose}>
       {status && (
         <p className={status.ok ? "modal-status" : "modal-status error"} role="status">
           {status.text}
@@ -370,6 +379,6 @@ export function SettingsModal({
           }}
         />
       </div>
-    </div>
+    </dialog>
   );
 }

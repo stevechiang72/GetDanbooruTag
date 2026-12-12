@@ -565,6 +565,14 @@ input, select {
   position: fixed;
   inset: 0;
   z-index: 10;
+  /* 原生 dialog 預設的置中、邊框與寬度限制都不要，維持原本整個畫面的版面。 */
+  margin: 0;
+  border: 0;
+  color: inherit;
+  inline-size: 100%;
+  block-size: 100%;
+  max-inline-size: none;
+  max-block-size: none;
   background: #000a;
   display: grid;
   grid-template-columns: minmax(300px, 520px) minmax(280px, 400px);
@@ -574,6 +582,8 @@ input, select {
   padding: 1rem;
   overflow: auto;
 }
+.modal:not([open]) { display: none; }
+.modal::backdrop { background: transparent; }
 .modal form, .modal .credential { background: #1a202c; border: 1px solid #3b4557; border-radius: 12px; padding: 1.25rem; }
 .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
 .modal label { display: grid; gap: .35rem; margin: .8rem 0; color: #c9d2e2; }
