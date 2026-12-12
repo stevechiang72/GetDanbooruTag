@@ -1,70 +1,28 @@
 import { useEffect, useRef, useState } from "react";
-import { readPref, request, writePref } from "./api";
-import { groupHue, groupLabel, groupTags } from "./groups";
-import { anchorFor } from "./listOrder";
-import { compactCount } from "./TagChip";
+import { request, writePref } from "./api";
 import { copyName } from "./listName";
 import { addedTerms } from "./trigger";
 import { importSummary, type ImageImport, type ImageOutcome } from "./imageImport";
+import { PickedTags } from "./PickedTags";
+import {
+  fromPresetOptions,
+  loadOptions,
+  promptParams,
+  toPresetOptions,
+  type Preset,
+  type PromptOptions,
+} from "./promptOptions";
 import type { Section, TagGroup } from "./types";
-import { WeightControl } from "./WeightControl";
-import { WEIGHT_MAX, WEIGHT_MIN } from "./weight";
+import { useAnalysis, usePromptPreview } from "./useTrayChecks";
 
 type TagListInfo = { id: number; name: string; count: number };
 
 type TagLists = { lists: TagListInfo[]; active_id: number };
 
-/** 拖曳中的 Tag 與它能放的範圍（同一區；依分類排列時再限同一類）。 */
-type Dragging = { tag: string; scope: string };
-
-type DropTarget = { tag: string; side: "before" | "after" };
-
 type NameEditor = { mode: "create" | "rename" | "duplicate" | "preset" | "lora"; name: string };
 
 /** 常用 LoRA 的觸發詞（ADR 0021）。 */
 type LoraPreset = { name: string; text: string };
-
-type TagAnalysis = {
-  name: string;
-  section: Section;
-  category: string | null;
-  group: string;
-  post_count: number | null;
-  status: "ok" | "rare" | "unknown";
-  chinese_name?: string | null;
-};
-
-type Analysis = {
-  tags: TagAnalysis[];
-  conflicts: Array<{ tags: string[]; reason: string }>;
-  rare_threshold: number;
-};
-
-type PromptOptions = {
-  escapeParentheses: boolean;
-  spaces: boolean;
-  group: boolean;
-  groupWeight: string;
-  prefix: string;
-  suffix: string;
-  negativePrefix: string;
-  negativeSuffix: string;
-};
-
-type Preset = {
-  name: string;
-  options: {
-    escape_parentheses: boolean;
-    spaces: boolean;
-    group: boolean;
-    group_weight: number | null;
-    prefix: string;
-    suffix: string;
-    negative_prefix: string;
-    negative_suffix: string;
-  };
-};
-
 type Props = {
   groups: TagGroup[];
   tags: string[];
@@ -108,73 +66,6 @@ type Props = {
 
 const TRIGGER_DELAY = 800;
 
-const defaultOptions: PromptOptions = {
-  escapeParentheses: true,
-  spaces: false,
-  // 新使用者預設依分類排列；清單顯示與複製出的 Prompt 順序一致。
-  group: true,
-  groupWeight: "",
-  prefix: "",
-  suffix: "",
-  negativePrefix: "",
-  negativeSuffix: "",
-};
-
-function loadOptions(): PromptOptions {
-  const stored = readPref("promptOptions");
-  if (stored) {
-    try {
-      return { ...defaultOptions, ...JSON.parse(stored) };
-    } catch {
-      // 內容損毀時改用舊版設定或預設值。
-    }
-  }
-  // 舊版把每個選項分開存放。
-  const flag = (key: string, fallback: boolean) => {
-    const value = readPref(key);
-    return value === null ? fallback : value === "true";
-  };
-  return {
-    ...defaultOptions,
-    escapeParentheses: flag("escapeParentheses", true),
-    spaces: flag("promptSpaces", false),
-    group: flag("groupByCategory", true),
-    prefix: readPref("promptPrefix") ?? "",
-    suffix: readPref("promptSuffix") ?? "",
-  };
-}
-
-function parseGroupWeight(text: string): number | null {
-  const value = Number(text);
-  return text.trim() && Number.isFinite(value) && value >= WEIGHT_MIN && value <= WEIGHT_MAX ? value : null;
-}
-
-function toPresetOptions(options: PromptOptions): Preset["options"] {
-  return {
-    escape_parentheses: options.escapeParentheses,
-    spaces: options.spaces,
-    group: options.group,
-    group_weight: parseGroupWeight(options.groupWeight),
-    prefix: options.prefix,
-    suffix: options.suffix,
-    negative_prefix: options.negativePrefix,
-    negative_suffix: options.negativeSuffix,
-  };
-}
-
-function fromPresetOptions(options: Preset["options"]): PromptOptions {
-  return {
-    escapeParentheses: options.escape_parentheses,
-    spaces: options.spaces,
-    group: options.group,
-    groupWeight: options.group_weight === null ? "" : String(options.group_weight),
-    prefix: options.prefix,
-    suffix: options.suffix,
-    negativePrefix: options.negative_prefix,
-    negativeSuffix: options.negative_suffix,
-  };
-}
-
 export function TagListPanel({
   groups,
   tags,
@@ -212,36 +103,15 @@ export function TagListPanel({
   const [presetName, setPresetName] = useState("");
   const [loraPresets, setLoraPresets] = useState<LoraPreset[]>([]);
   const [loraName, setLoraName] = useState("");
-  const [analysis, setAnalysis] = useState<Analysis | null>(null);
+  const analysis = useAnalysis(tags, negativeTags);
   const importInput = useRef<HTMLInputElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   // 觸發詞欄位的草稿：停止輸入一會兒、按 Enter 或離開欄位時才存，打到一半的字不會先被拿去比對。
   const [triggerDraft, setTriggerDraft] = useState(trigger);
   const triggerInput = useRef<HTMLInputElement>(null);
   const triggerTimer = useRef<number | undefined>(undefined);
-  const analysisSequence = useRef(0);
-  const [dragging, setDragging] = useState<Dragging | null>(null);
-  // 拖放事件可能比重新繪製還快，判斷時讀 ref 而不是上一次繪製時的狀態。
-  const draggingRef = useRef<Dragging | null>(null);
-  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   // 正把檔案拖到右側欄上（顯示可以放下匯入的提示）。
   const [fileOver, setFileOver] = useState(false);
-  const tagItems = useRef<HTMLDivElement>(null);
-  // 即時預覽複製出的 Prompt（與「複製」用同一個伺服器輸出，所以權重、跳脫、分類排序都一樣）。
-  const [preview, setPreview] = useState<{ positive: string; negative: string } | null>(null);
-  const previewSequence = useRef(0);
-  const refocus = useRef<string | null>(null);
-
-  // 用鍵盤移動後焦點留在同一顆 Tag 上（重新排列 DOM 時瀏覽器會讓它失去焦點）。
-  useEffect(() => {
-    const tag = refocus.current;
-    refocus.current = null;
-    if (!tag) return;
-    const target = [...(tagItems.current?.parentElement?.querySelectorAll<HTMLElement>(".pick") ?? [])].find(
-      item => item.dataset.tag === tag,
-    );
-    target?.querySelector<HTMLButtonElement>(".pick-name")?.focus();
-  }, [tags, negativeTags]);
 
   // 檔案沒放準（落在右側欄外）時什麼都不做，免得瀏覽器直接打開圖片、離開這個頁面。
   useEffect(() => {
@@ -270,33 +140,6 @@ export function TagListPanel({
       .then(data => setLoraPresets(data.presets))
       .catch(() => setMessage("無法讀取 LoRA 預設。"));
   }, []);
-
-  useEffect(() => {
-    if (!tags.length && !negativeTags.length) {
-      analysisSequence.current += 1;
-      setAnalysis(null);
-      return;
-    }
-    const sequence = ++analysisSequence.current;
-    let retryTimer: number | undefined;
-    const load = (canRetry: boolean) =>
-      request<Analysis>("/api/tag-list/analysis")
-        .then(data => {
-          if (sequence === analysisSequence.current) setAnalysis(data);
-        })
-        .catch(() => {
-          if (sequence !== analysisSequence.current) return;
-          // 連不上 Danbooru 時伺服器回 502（不再把它當成「查無」）；稍後再試一次，仍失敗才清掉提示。
-          if (canRetry) retryTimer = window.setTimeout(() => void load(false), 4000);
-          else setAnalysis(null);
-        });
-    const timer = window.setTimeout(() => void load(true), 500);
-    return () => {
-      window.clearTimeout(timer);
-      window.clearTimeout(retryTimer);
-    };
-    // 內容沒變（只調整權重或順序）時不必再查一次 Danbooru，所以用排序後的內容而非陣列本身當依賴。
-  }, [[...tags].sort().join("|"), [...negativeTags].sort().join("|")]);
 
   // 觸發詞從外面改了（換清單、復原、重做）而且沒有正在輸入時，欄位跟著更新。
   useEffect(() => {
@@ -343,34 +186,7 @@ export function TagListPanel({
     triggerTimer.current = window.setTimeout(commitTrigger, TRIGGER_DELAY);
   }
 
-  // 清單或輸出選項變了就在 300ms 後重新產生預覽；排在清單變更之後，所以不會顯示還沒存好的舊內容。
-  useEffect(() => {
-    const sequence = ++previewSequence.current;
-    if (!tags.length && !negativeTags.length && !trigger) {
-      setPreview(null);
-      return;
-    }
-    const isCurrent = () => sequence === previewSequence.current;
-    const exportOf = (section: Section) =>
-      request<{ text: string }>(`/api/tag-list/export?${promptParams(section)}`).then(data => data.text);
-    const timer = window.setTimeout(() => {
-      afterListChanges(
-        () =>
-          Promise.all([
-            tags.length || trigger ? exportOf("positive") : "",
-            negativeTags.length ? exportOf("negative") : "",
-          ]),
-        isCurrent,
-      )
-        .then(texts => {
-          if (texts && isCurrent()) setPreview({ positive: texts[0], negative: texts[1] });
-        })
-        .catch(() => {
-          if (isCurrent()) setPreview(null);
-        });
-    }, 300);
-    return () => window.clearTimeout(timer);
-  }, [tags, negativeTags, weights, options, trigger, triggerLinks]);
+  const preview = usePromptPreview({ tags, negativeTags, weights, trigger, triggerLinks, options, afterListChanges });
 
   const analysisByName = new Map((analysis?.tags ?? []).map(item => [item.name, item]));
   // 分析結果比清單晚到：已經移除的 Tag 不再列出，剩不到兩個的衝突也就不算了。
@@ -386,22 +202,9 @@ export function TagListPanel({
   }
 
 
-  /** 複製與預覽共用的 Prompt 輸出參數。 */
-  function promptParams(section: Section): URLSearchParams {
-    const params = new URLSearchParams({ format: "prompt", section });
-    params.set("escape_parentheses", String(options.escapeParentheses));
-    params.set("spaces", String(options.spaces));
-    params.set("group", String(options.group));
-    const groupWeight = section === "positive" ? parseGroupWeight(options.groupWeight) : null;
-    if (groupWeight !== null) params.set("group_weight", String(groupWeight));
-    params.set("prefix", section === "positive" ? options.prefix : options.negativePrefix);
-    params.set("suffix", section === "positive" ? options.suffix : options.negativeSuffix);
-    return params;
-  }
-
   function copy(format: "danbooru" | "prompt", section: Section = "positive", includeIds?: number[]) {
     return attempt(async () => {
-      const params = format === "prompt" ? promptParams(section) : new URLSearchParams({ format });
+      const params = format === "prompt" ? promptParams(options, section) : new URLSearchParams({ format });
       if (includeIds) params.set("include", includeIds.join(","));
       const path = includeIds ? "/api/tag-lists/export" : "/api/tag-list/export";
       // 等送出中的清單變更（例如剛離開觸發詞欄位時的儲存）完成，複製到的才是最新內容。
@@ -579,152 +382,6 @@ export function TagListPanel({
       setPresetName("");
     });
   }
-
-  function endDrag() {
-    draggingRef.current = null;
-    setDragging(null);
-    setDropTarget(null);
-  }
-
-  /** 拖到 tag 上時放在哪一邊：和一般排序清單一樣，往前拖放在前面、往後拖放在後面（排成一列或一欄都一樣）。 */
-  function dropSide(tag: string, scope: string, section: string[]): DropTarget["side"] | null {
-    const current = draggingRef.current;
-    if (!current || current.scope !== scope || current.tag === tag) return null;
-    return section.indexOf(tag) < section.indexOf(current.tag) ? "before" : "after";
-  }
-
-  /** 鍵盤排序：Alt+← 往前、Alt+→ 往後，只在畫面上同一排（同一區、同一類）裡移動。 */
-  function moveByKey(event: React.KeyboardEvent, tag: string, items: string[], section: string[]) {
-    if (!event.altKey || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
-    event.preventDefault();
-    const index = items.indexOf(tag);
-    const neighbour = items[event.key === "ArrowLeft" ? index - 1 : index + 1];
-    if (neighbour === undefined) return;
-    refocus.current = tag;
-    onMove(tag, event.key === "ArrowLeft" ? neighbour : anchorFor(section, neighbour, "after"));
-  }
-
-  /** 已選的 Tag 也是一顆顆按鈕：點名稱移除，拖曳調整順序，滑鼠移上去可調權重或找相似 Tag。 */
-  const picks = (items: string[], section: string[], scope: string) => (
-    <div className="picks">
-      {items.map(tag => {
-        // dragenter 和 dragover 都要表示「可以放這裡」：WebView2 的系統拖放可能只送 dragenter 就放下，
-        // 依標準 dragenter 沒被接受時目標也不算數。
-        const acceptDrop = (event: React.DragEvent) => {
-          const side = dropSide(tag, scope, section);
-          if (!side) return;
-          event.preventDefault();
-          event.dataTransfer.dropEffect = "move";
-          if (dropTarget?.tag !== tag || dropTarget.side !== side) setDropTarget({ tag, side });
-        };
-        const info = analysisByName.get(tag);
-        const weight = weights[tag];
-        const label = labelOf(tag) ?? info?.chinese_name ?? undefined;
-        const warning =
-          info?.status === "unknown"
-            ? "查無此 Tag：可能已棄用、沒有貼文，或暫時無法連線 Danbooru。"
-            : info?.status === "rare"
-              ? `貼文數少於 ${analysis?.rare_threshold}，Danbooru 系模型可能不認得。`
-              : "";
-        const linked = tag in triggerLinks && !negativeTags.includes(tag);
-        return (
-          <span
-            key={tag}
-            className="pick"
-            data-tag={tag}
-            data-trigger={linked || undefined}
-            data-status={info && info.status !== "ok" ? info.status : undefined}
-            data-dragging={dragging?.tag === tag || undefined}
-            data-drop={dropTarget?.tag === tag ? dropTarget.side : undefined}
-            style={info ? ({ "--hue": groupHue(info.group, groups) } as React.CSSProperties) : undefined}
-            draggable={items.length > 1}
-            onDragStart={event => {
-              event.dataTransfer.effectAllowed = "move";
-              event.dataTransfer.setData("text/plain", tag);
-              draggingRef.current = { tag, scope };
-              setDragging({ tag, scope });
-            }}
-            onDragEnd={endDrag}
-            onDragEnter={acceptDrop}
-            onDragOver={acceptDrop}
-            onDragLeave={event => {
-              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                setDropTarget(current => (current?.tag === tag ? null : current));
-              }
-            }}
-            onDrop={event => {
-              event.preventDefault();
-              const side = dropSide(tag, scope, section);
-              if (side && draggingRef.current) onMove(draggingRef.current.tag, anchorFor(section, tag, side));
-              endDrag();
-            }}
-          >
-            <button
-              type="button"
-              className="pick-name"
-              title={[
-                tag,
-                warning,
-                info?.post_count != null ? `${info.post_count.toLocaleString()} posts` : "",
-                linked ? "由 LoRA 觸發詞連動：Prompt 裡照觸發詞原樣放在最前面，這裡不再重複；要加權就寫在觸發詞裡，例如 (blue hair:1.2)" : "",
-                "點一下移除",
-                items.length > 1 ? "拖曳或按 Alt+←/→ 調整順序" : "",
-              ]
-                .filter(Boolean)
-                .join("\n")}
-              aria-keyshortcuts={items.length > 1 ? "Alt+ArrowLeft Alt+ArrowRight" : undefined}
-              onClick={() => onRemove(tag)}
-              onKeyDown={event => moveByKey(event, tag, items, section)}
-            >
-              <span>{label ?? tag.replaceAll("_", " ")}</span>
-              {label && <small>{tag}</small>}
-              {info?.status === "unknown" && <em>查無</em>}
-              {info?.status === "rare" && <em>冷門</em>}
-              {linked && <i className="pick-trigger">觸發詞</i>}
-              {weight !== undefined && !linked && <b className="pick-weight-badge">{weight}</b>}
-            </button>
-            <span className="pick-tools">
-              {/* 連動的 Tag 在 Prompt 裡照觸發詞原樣輸出，這裡的權重不會生效，所以不給調；要加權就寫在觸發詞裡，例如 (blue hair:1.2)。 */}
-              {!linked && (
-                <>
-                  <WeightControl tag={tag} weight={weight} onWeight={next => onWeight(tag, next)} />
-                </>
-              )}
-              {canShowNext && (
-                <button type="button" title="找接著可以選的 Tag" aria-label={`找與 ${tag} 相似的 Tag`} onClick={() => onShowNext(tag)}>
-                  ≈
-                </button>
-              )}
-              <button
-                type="button"
-                className="pick-favorite"
-                title={favorites.has(tag) ? "已收藏；點一下取消" : "加入收藏（左側「我的收藏」）"}
-                aria-label={`收藏 ${tag}`}
-                aria-pressed={favorites.has(tag)}
-                onClick={() => onFavorite(tag, !favorites.has(tag))}
-              >
-                {favorites.has(tag) ? "★" : "☆"}
-              </button>
-            </span>
-          </span>
-        );
-      })}
-    </div>
-  );
-
-  /** 開啟「依分類排列」且知道分類（分析結果或點選時已知）時分組顯示，順序與分類排序複製的 Prompt 相同；否則照清單原順序。 */
-  const sectionRows = (items: string[], section: Section) => {
-    const groupOfTag = (tag: string) => analysisByName.get(tag)?.group ?? groupOf(tag);
-    if (!options.group || !items.some(tag => groupOfTag(tag) !== undefined)) return picks(items, items, section);
-    return groupTags(items, groupOfTag, groups).map(({ key, tags: grouped }) => (
-      <div className="tag-group" key={key ?? "pending"}>
-        <h4 style={key ? ({ "--hue": groupHue(key, groups) } as React.CSSProperties) : undefined}>
-          {key ? groupLabel(key, groups) : "分類中…"} <span>{grouped.length}</span>
-        </h4>
-        {picks(grouped, items, `${section}:${key ?? "pending"}`)}
-      </div>
-    ));
-  };
 
   const optionCheckbox = (key: "escapeParentheses" | "spaces", label: string) => (
     <label>
@@ -926,28 +583,24 @@ export function TagListPanel({
         </div>
         {nameEditor?.mode === "lora" && nameForm}
       </div>
-      <div className="tag-items" ref={tagItems}>
-        {tags.length > 1 && (
-          <p className="order-hint">
-            拖曳 Tag 可以調整順序，越前面的影響越大{options.group ? "（依分類排列時在同一類裡調整）" : ""}。
-          </p>
-        )}
-        {tags.length ? (
-          sectionRows(tags, "positive")
-        ) : (
-          <p className="hint">還沒有 Tag。在中間點一下 Tag 就會出現在這裡；點這裡的 Tag 可以移除。</p>
-        )}
-      </div>
-      <h3 className="negative-title">
-        負面 Tag <span>{negativeTags.length}</span>
-      </h3>
-      <div className="tag-items negative">
-        {negativeTags.length ? (
-          sectionRows(negativeTags, "negative")
-        ) : (
-          <p className="hint">不想出現的內容：在 Tag 上按右鍵，或把上方切到「負面」再點選。</p>
-        )}
-      </div>
+      <PickedTags
+        groups={groups}
+        tags={tags}
+        negativeTags={negativeTags}
+        weights={weights}
+        grouped={options.group}
+        analysis={analysis}
+        labelOf={labelOf}
+        groupOf={groupOf}
+        triggerLinks={triggerLinks}
+        favorites={favorites}
+        onFavorite={onFavorite}
+        onWeight={onWeight}
+        onRemove={onRemove}
+        onMove={onMove}
+        onShowNext={onShowNext}
+        canShowNext={canShowNext}
+      />
       <div className="copy-primary">
         {preview && (
           <output className="prompt-preview" aria-label="複製出來的 Prompt 預覽" aria-live="off">
