@@ -3,7 +3,8 @@
 Only all-ages posts (rating:g) are used, the highest-scoring first (see searches_for for big tags). The server fetches the thumbnails
 itself and hands them to the page, so the page never loads anything from another site, and only
 images from Danbooru's own CDN are fetched. Both the post lists and the image bytes are cached in
-memory; a failure is never cached.
+memory, and the lists are also saved for a week so a restart needs no new search; a failure is never
+cached. As soon as a list is known its thumbnails are fetched together, before the page asks for them.
 """
 
 from __future__ import annotations
@@ -11,6 +12,8 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
+from functools import partial
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -18,6 +21,7 @@ import httpx
 
 from .cache import TtlCache
 from .errors import DanbooruUnavailable
+from .protocols import ExampleListStore
 
 EXAMPLE_COUNT = 3
 # Larger thumbnails look sharp in the popover; the smaller one is the fallback.
@@ -33,6 +37,8 @@ NEWEST = "rating:g"
 # 1.5-2.5 s above it, and a 500 after about 4 s from about 1,000,000 posts (smile, 1girl). Limiting
 # the sort to recent posts keeps it near 0.5-1 s, so a tag's size (from the local Tag Database)
 # picks where to start. Each search after the first is lighter, for when Danbooru still gives up.
+# Saved lists: posts are rarely removed, and an old list only costs a missing picture.
+SAVED_FOR = 7 * 24 * 3600
 MID_TAG_POSTS = 50_000
 HUGE_TAG_POSTS = 1_000_000
 
@@ -77,8 +83,15 @@ class TagExamples:
         ttl: float = 24 * 3600,
         clock: Callable[[], float] = time.monotonic,
         post_count: Callable[[str], int | None] = lambda tag: None,
+        saved: ExampleListStore | None = None,
+        wall_clock: Callable[[], float] = time.time,
+        run_later: Callable[[Callable[[], None]], object] | None = None,
     ) -> None:
         self._post_count = post_count
+        self._saved = saved
+        self._wall_clock = wall_clock
+        self._run_later = run_later or ThreadPoolExecutor(3, thread_name_prefix="tag-examples").submit
+        self._loading: dict[str, Future[tuple[bytes, str]]] = {}
         self._client = client or httpx.Client(
             headers={"User-Agent": "DanbooruTagExplorer/0.1 (local personal tool)"}, timeout=12
         )
@@ -105,14 +118,33 @@ class TagExamples:
                 hit, value = self._lists.get(tag)
                 if hit:
                     return list(value)
-                with self._searching:
-                    urls = self._search(tag)
+                urls = self._load(tag)
                 self._lists.set(tag, urls)
+                for url in urls:
+                    self._run_later(partial(self._prefetch, url))
                 return list(urls)
         finally:
             with self._locks_guard:
                 if not lock.locked():
                     self._tag_locks.pop(tag, None)
+
+    def _load(self, tag: str) -> list[str]:
+        now = self._wall_clock()
+        if self._saved is not None:
+            try:
+                saved = self._saved.saved_example_urls(tag, now - SAVED_FOR)
+            except Exception:
+                saved = None  # a busy database only means searching again
+            if saved is not None:
+                return saved
+        with self._searching:
+            urls = self._search(tag)
+        if self._saved is not None:
+            try:
+                self._saved.save_example_urls(tag, urls, now, now - SAVED_FOR)
+            except Exception:
+                pass
+        return urls
 
     def _size(self, tag: str) -> int | None:
         try:
@@ -159,10 +191,40 @@ class TagExamples:
         urls = self.urls(tag)
         if not 0 <= index < len(urls):
             raise IndexError(index)
-        url = urls[index]
+        return self._picture(urls[index])
+
+    def _prefetch(self, url: str) -> None:
+        try:
+            self._picture(url)
+        except DanbooruUnavailable:
+            pass  # the page's own request tries again and reports it
+
+    def _picture(self, url: str) -> tuple[bytes, str]:
+        """The thumbnail at url, downloaded once even when the prefetch and the page ask at the same time."""
         hit, value = self._images.get(url)
         if hit:
             return value
+        with self._locks_guard:
+            loading = self._loading.get(url)
+            if loading is None:
+                future: Future[tuple[bytes, str]] = Future()
+                self._loading[url] = future
+        if loading is not None:
+            return loading.result()
+        try:
+            value = self._download(url)
+        except BaseException as error:
+            # Whoever waits on this download gets the same error, never a wait without end.
+            future.set_exception(error)
+            raise
+        finally:
+            with self._locks_guard:
+                self._loading.pop(url, None)
+        self._images.set(url, value)
+        future.set_result(value)
+        return value
+
+    def _download(self, url: str) -> tuple[bytes, str]:
         try:
             response = self._client.get(url)
             response.raise_for_status()
@@ -171,6 +233,4 @@ class TagExamples:
         kind = response.headers.get("content-type", "").split(";")[0].strip().lower()
         if kind not in IMAGE_TYPES or len(response.content) > MAX_IMAGE_BYTES:
             raise DanbooruUnavailable("UnexpectedImage")
-        value = (response.content, kind)
-        self._images.set(url, value)
-        return value
+        return (response.content, kind)

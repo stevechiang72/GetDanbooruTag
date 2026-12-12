@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 
-/** 停留多久才顯示：滑鼠只是經過時不必去 Danbooru 抓圖。 */
+/** 停留多久才開始抓：滑鼠只是經過時不必去 Danbooru 抓圖。 */
+const PREFETCH = 200;
+/** 停留多久才顯示；在這之前已經先在背景抓，所以顯示時常常已經有圖。 */
 const DELAY = 450;
 const GAP = 8;
 
@@ -36,10 +38,9 @@ export function TagExamples({ enabled }: { enabled: boolean }) {
       hide();
       current.current = element;
       const tag = element.dataset.tag ?? "";
-      timer.current = window.setTimeout(async () => {
-        const known = counts.get(tag);
-        setShown({ tag, rect: element.getBoundingClientRect(), count: known ?? null, failed: false });
-        if (known !== undefined) return;
+      let failed = false;
+      const load = async () => {
+        if (counts.has(tag)) return;
         const controller = new AbortController();
         abort.current = controller;
         try {
@@ -48,11 +49,19 @@ export function TagExamples({ enabled }: { enabled: boolean }) {
           const { count } = (await response.json()) as { count: number };
           counts.set(tag, count);
           if (current.current === element) setShown(value => value && { ...value, count });
-        } catch (error) {
+        } catch {
           if (controller.signal.aborted) return;
+          failed = true;
           if (current.current === element) setShown(value => value && { ...value, failed: true });
         }
-      }, DELAY);
+      };
+      timer.current = window.setTimeout(() => {
+        void load();
+        // 還沒顯示時抓完，就只記下結果，等顯示時直接用。
+        timer.current = window.setTimeout(() => {
+          setShown({ tag, rect: element.getBoundingClientRect(), count: counts.get(tag) ?? null, failed });
+        }, DELAY - PREFETCH);
+      }, PREFETCH);
     };
     const over = (event: PointerEvent) => {
       if (event.pointerType !== "mouse") return;

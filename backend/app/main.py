@@ -150,7 +150,7 @@ def create_default_app() -> FastAPI:
         preset_store=store,
         backup_store=store,
         personal_tag_store=store,
-        example_images=TagExamples(post_count=lambda tag: catalog_post_count(store, tag)),
+        example_images=TagExamples(post_count=lambda tag: catalog_post_count(store, tag), saved=store),
     )
 
     @asynccontextmanager

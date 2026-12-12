@@ -1,9 +1,11 @@
+import threading
+
 import httpx
 from fastapi.testclient import TestClient
 
 from backend.app.errors import DanbooruUnavailable
 from backend.app.main import create_app
-from backend.app.tag_examples import TagExamples, searchable, thumbnail_urls
+from backend.app.tag_examples import SAVED_FOR, TagExamples, searchable, thumbnail_urls
 from tests.fakes import EmptyGateway, NoopAiProvider
 
 
@@ -54,8 +56,12 @@ class Danbooru:
         return httpx.Response(200, content=b"picture", headers={"content-type": self.image_type})
 
 
-def examples(handler) -> TagExamples:
-    return TagExamples(httpx.Client(transport=httpx.MockTransport(handler)))
+def at_once(job):
+    job()
+
+
+def examples(handler, **options) -> TagExamples:
+    return TagExamples(httpx.Client(transport=httpx.MockTransport(handler)), **{"run_later": at_once, **options})
 
 
 def test_lists_and_images_are_cached_after_the_first_request():
@@ -63,10 +69,11 @@ def test_lists_and_images_are_cached_after_the_first_request():
     found = examples(danbooru)
 
     assert found.count("twin_braids") == 2
+    assert len(danbooru.calls) == 3  # one search, then both pictures fetched before the page asks
     assert found.image("twin_braids", 1) == (b"picture", "image/jpeg")
-    assert found.image("twin_braids", 1) == (b"picture", "image/jpeg")
+    assert found.image("twin_braids", 0) == (b"picture", "image/jpeg")
     assert found.count("twin_braids") == 2
-    assert len(danbooru.calls) == 2  # one search, one picture
+    assert len(danbooru.calls) == 3
 
 
 def test_a_search_too_heavy_for_danbooru_falls_back_to_lighter_ones():
@@ -88,7 +95,7 @@ def test_a_search_too_heavy_for_danbooru_falls_back_to_lighter_ones():
 
 
 def sized(handler, sizes) -> TagExamples:
-    return TagExamples(httpx.Client(transport=httpx.MockTransport(handler)), post_count=sizes.get)
+    return examples(handler, post_count=sizes.get)
 
 
 def test_a_tags_size_picks_the_first_search_so_big_tags_skip_the_slow_sort():
@@ -131,8 +138,78 @@ def test_a_big_tag_still_steps_down_when_danbooru_gives_up_and_a_broken_size_loo
         raise RuntimeError("database locked")
 
     unknown = Danbooru([post(1)])
-    assert TagExamples(httpx.Client(transport=httpx.MockTransport(unknown)), post_count=broken).count("smile") == 1
+    assert examples(unknown, post_count=broken).count("smile") == 1
     assert unknown.searches == ["smile rating:g order:score"]
+
+
+class SavedLists:
+    def __init__(self):
+        self.rows: dict[str, tuple[list[str], float]] = {}
+
+    def saved_example_urls(self, tag, newer_than):
+        urls, saved_at = self.rows.get(tag, (None, 0.0))
+        return urls if saved_at >= newer_than else None
+
+    def save_example_urls(self, tag, urls, saved_at, older_than):
+        self.rows = {key: row for key, row in self.rows.items() if row[1] >= older_than}
+        self.rows[tag] = (list(urls), saved_at)
+
+
+def test_lists_are_saved_so_a_restart_needs_no_new_search_for_a_week():
+    saved, now = SavedLists(), [1_000_000.0]
+    first = Danbooru([post(1), post(2)])
+    assert examples(first, saved=saved, wall_clock=lambda: now[0]).count("twin_braids") == 2
+
+    restarted = Danbooru([post(1), post(2), post(3)])
+    again = examples(restarted, saved=saved, wall_clock=lambda: now[0])
+    assert again.count("twin_braids") == 2
+    assert restarted.searches == []  # only the two saved pictures were fetched
+
+    now[0] += SAVED_FOR + 1
+    later = Danbooru([post(1), post(2), post(3)])
+    assert examples(later, saved=saved, wall_clock=lambda: now[0]).count("twin_braids") == 3
+    assert len(later.searches) == 1
+
+
+def test_failed_searches_are_not_saved_and_a_broken_database_only_means_searching():
+    saved = SavedLists()
+    try:
+        examples(Danbooru([], fail=True), saved=saved).count("twin_braids")
+    except DanbooruUnavailable:
+        pass
+    assert saved.rows == {}
+
+    class Broken:
+        def saved_example_urls(self, tag, newer_than):
+            raise RuntimeError("locked")
+
+        def save_example_urls(self, tag, urls, saved_at, older_than):
+            raise RuntimeError("locked")
+
+    assert examples(Danbooru([post(1)]), saved=Broken()).count("twin_braids") == 1
+
+
+def test_a_picture_asked_for_while_it_downloads_is_downloaded_once():
+    started, release = threading.Event(), threading.Event()
+
+    class Slow(Danbooru):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path != "/posts.json":
+                started.set()
+                release.wait(5)
+            return super().__call__(request)
+
+    danbooru = Slow([post(1)])
+    found = examples(danbooru, run_later=lambda job: threading.Thread(target=job).start())
+    assert found.count("twin_braids") == 1
+    assert started.wait(5)
+    waiting = threading.Thread(target=lambda: found.image("twin_braids", 0))
+    waiting.start()
+    waiting.join(0.3)  # the page's request is now waiting on the prefetch's download
+    release.set()
+    waiting.join(5)
+    assert found.image("twin_braids", 0) == (b"picture", "image/jpeg")
+    assert len(danbooru.calls) == 2  # one search, one picture
 
 
 def test_failures_and_unexpected_files_are_errors_not_pictures():

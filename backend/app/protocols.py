@@ -141,6 +141,18 @@ class ExampleImages(Protocol):
         ...
 
 
+class ExampleListStore(Protocol):
+    """Which thumbnails a tag's examples are, kept across restarts (ADR 0022); never the pictures."""
+
+    def saved_example_urls(self, tag: str, newer_than: float) -> list[str] | None:
+        """The URLs saved for tag at or after newer_than (seconds since the epoch), or None."""
+        ...
+
+    def save_example_urls(self, tag: str, urls: list[str], saved_at: float, older_than: float) -> None:
+        """Save tag's URLs, dropping every list saved before older_than."""
+        ...
+
+
 class PresetStore(Protocol):
     def list_presets(self) -> dict[str, dict[str, Any]]: ...
 

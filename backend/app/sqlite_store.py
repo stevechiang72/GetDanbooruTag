@@ -162,6 +162,13 @@ class SqliteStore(CatalogStoreMixin):
         convert_localizations_to_traditional(connection)
 
     @staticmethod
+    def _migration_10_example_lists(connection: sqlite3.Connection) -> None:
+        # Which thumbnails each tag's examples are, so they need no Danbooru search after a restart (ADR 0022).
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS tag_example_lists (tag TEXT PRIMARY KEY, urls TEXT NOT NULL, saved_at REAL NOT NULL)"
+        )
+
+    @staticmethod
     def _migration_7_chinese_fold(connection: sqlite3.Connection) -> None:
         # Traditional and Simplified compare as one (ADR 0019): a folded copy of each Chinese and other name.
         refold_chinese(connection)
@@ -650,6 +657,22 @@ class SqliteStore(CatalogStoreMixin):
             else:
                 connection.execute("DELETE FROM favorite_tags WHERE tag = ?", (tag,))
 
+    def saved_example_urls(self, tag: str, newer_than: float) -> list[str] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT urls FROM tag_example_lists WHERE tag = ? AND saved_at >= ?", (tag, newer_than)
+            ).fetchone()
+        return [str(url) for url in json.loads(row["urls"])] if row else None
+
+    def save_example_urls(self, tag: str, urls: list[str], saved_at: float, older_than: float) -> None:
+        with self._connect() as connection:
+            connection.execute("DELETE FROM tag_example_lists WHERE saved_at < ?", (older_than,))
+            connection.execute(
+                "INSERT INTO tag_example_lists(tag, urls, saved_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(tag) DO UPDATE SET urls = excluded.urls, saved_at = excluded.saved_at",
+                (tag, json.dumps(urls), saved_at),
+            )
+
     def export_backup(self) -> dict[str, Any]:
         with self._connect() as connection:
             mappings = connection.execute("SELECT chinese_query, tag FROM local_mapping ORDER BY chinese_query").fetchall()
@@ -751,6 +774,7 @@ SqliteStore.MIGRATIONS = [
     SqliteStore._migration_7_chinese_fold,
     SqliteStore._migration_8_lora_presets,
     SqliteStore._migration_9_traditional_names,
+    SqliteStore._migration_10_example_lists,
 ]
 
 
