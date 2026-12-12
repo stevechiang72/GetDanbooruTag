@@ -17,22 +17,31 @@ export function LanGate() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
+  // 掃 QR 碼進來的網址帶著配對碼（#pair=12345678）：填進去並自動送出，再把它從網址列拿掉。
+  useEffect(() => {
+    const match = /^#pair=(\d{8})$/.exec(location.hash);
+    if (!match) return;
+    history.replaceState(null, "", location.pathname + location.search);
+    setCode(match[1]);
+    void submit(match[1]);
+  }, []);
+
   useEffect(() => {
     fetch("/api/lan/session")
       .then(response => (response.ok ? (response.json() as Promise<Session>) : { local: true, paired: true }))
       .catch(() => ({ local: true, paired: true }))
-      .then(setSession);
+      // 掃 QR 碼自動配對可能比這個回答先完成，不要用「尚未配對」蓋掉它。
+      .then(next => setSession(current => (current?.paired ? current : next)));
   }, []);
 
-  async function pair(event: React.FormEvent) {
-    event.preventDefault();
+  async function submit(value: string) {
     setBusy(true);
     setError("");
     try {
       const response = await fetch("/api/lan/pair", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: code.trim(), name: deviceName() }),
+        body: JSON.stringify({ code: value.trim(), name: deviceName() }),
       });
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
@@ -44,6 +53,11 @@ export function LanGate() {
     } finally {
       setBusy(false);
     }
+  }
+
+  function pair(event: React.FormEvent) {
+    event.preventDefault();
+    void submit(code);
   }
 
   if (!session) return null;

@@ -177,6 +177,12 @@ class SqliteStore(CatalogStoreMixin):
         )
 
     @staticmethod
+    def _migration_12_lan_last_seen(connection: sqlite3.Connection) -> None:
+        columns = [row[1] for row in connection.execute("PRAGMA table_info(lan_devices)")]
+        if "last_seen" not in columns:
+            connection.execute("ALTER TABLE lan_devices ADD COLUMN last_seen REAL")
+
+    @staticmethod
     def _migration_7_chinese_fold(connection: sqlite3.Connection) -> None:
         # Traditional and Simplified compare as one (ADR 0019): a folded copy of each Chinese and other name.
         refold_chinese(connection)
@@ -683,9 +689,13 @@ class SqliteStore(CatalogStoreMixin):
         with self._connect() as connection:
             return connection.execute("SELECT 1 FROM lan_devices WHERE token_hash = ?", (token_hash,)).fetchone() is not None
 
+    def touch_lan_device(self, token_hash: str, at: float) -> None:
+        with self._connect() as connection:
+            connection.execute("UPDATE lan_devices SET last_seen = ? WHERE token_hash = ?", (at, token_hash))
+
     def list_lan_devices(self) -> list[dict[str, Any]]:
         with self._connect() as connection:
-            rows = connection.execute("SELECT id, name, created_at FROM lan_devices ORDER BY id").fetchall()
+            rows = connection.execute("SELECT id, name, created_at, last_seen FROM lan_devices ORDER BY id").fetchall()
         return [dict(row) for row in rows]
 
     def remove_lan_device(self, device_id: int) -> bool:
@@ -804,6 +814,7 @@ SqliteStore.MIGRATIONS = [
     SqliteStore._migration_9_traditional_names,
     SqliteStore._migration_10_example_lists,
     SqliteStore._migration_11_lan_devices,
+    SqliteStore._migration_12_lan_last_seen,
 ]
 
 

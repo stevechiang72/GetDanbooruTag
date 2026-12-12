@@ -215,3 +215,40 @@ def test_a_paired_device_is_told_why_the_ai_is_off(tmp_path):
     _, local, remote = build(tmp_path, ai=ai)
     pair(local, remote)
     assert remote.post("/api/describe", json={"text": "x"}).json()["detail"].startswith("從區域網路")
+
+
+def test_a_devices_last_use_is_recorded_but_not_on_every_request():
+    now = [1000.0]
+    devices = MemoryLanDeviceStore()
+    writes: list[float] = []
+    original = devices.touch_lan_device
+    devices.touch_lan_device = lambda token_hash, at: (writes.append(at), original(token_hash, at))[1]  # type: ignore[method-assign]
+    lan = LanAccess(MemorySettingsStore(), devices, clock=lambda: now[0])
+    code, _ = lan.start_pairing()
+    token = lan.pair(code, "phone")
+    assert lan.devices()[0]["last_seen"] is None
+
+    assert lan.is_paired(token) and lan.is_paired(token)
+    assert writes == [1000.0]
+    now[0] += 61
+    assert lan.is_paired(token)
+    assert writes == [1000.0, 1061.0] and lan.devices()[0]["last_seen"] == 1061.0
+    assert not lan.is_paired("unknown") and writes == [1000.0, 1061.0]
+
+
+def test_sqlite_keeps_the_last_use_and_upgrades_an_older_table(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "db.sqlite3"
+    store = SqliteStore(path)
+    lan = LanAccess(store, store)
+    code, _ = lan.start_pairing()
+    token = lan.pair(code, "tablet")
+    assert token and lan.is_paired(token)
+    assert store.list_lan_devices()[0]["last_seen"] is not None
+
+    # A database made by the version before last_seen existed gains the column and keeps its devices.
+    with sqlite3.connect(path) as connection:
+        connection.execute("ALTER TABLE lan_devices DROP COLUMN last_seen")
+        connection.execute("PRAGMA user_version = 11")
+    assert SqliteStore(path).list_lan_devices()[0]["last_seen"] is None

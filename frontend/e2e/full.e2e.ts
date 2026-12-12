@@ -140,6 +140,69 @@ test("a device on the network sees the pairing screen, and after pairing has no 
   await expect(page.getByText("描述畫面（AI）")).toHaveCount(0);
 });
 
+test("opening the link from the QR code pairs by itself and removes the code from the address", async ({ page }) => {
+  let paired = false;
+  await page.route("**/api/lan/session", route => route.fulfill({ json: { local: false, paired } }));
+  await page.route("**/api/lan/pair", route => {
+    paired = route.request().postDataJSON().code === "12345678";
+    return route.fulfill(paired ? { json: { paired: true } } : { status: 403, json: { detail: "配對碼不正確或已失效。" } });
+  });
+  // 只改網址的 # 部分不會重新載入頁面，所以再載入一次，就像手機掃描後新開的頁面。
+  await page.goto("/#pair=12345678");
+  await page.reload();
+  await expect(chip(page, "long_hair")).toBeVisible();
+  expect(page.url()).not.toContain("pair=");
+});
+
+test("the settings show a QR code with the pairing code, and when each device was last used", async ({ page }) => {
+  const device = (id: number, name: string, last_seen: number | null) => ({ id, name, created_at: 1_700_000_000, last_seen });
+  await page.route("**/api/lan", route =>
+    route.fulfill({
+      json: {
+        enabled: true,
+        listening: true,
+        urls: ["http://192.168.1.20:8766"],
+        devices: [device(1, "Android Chrome", 1_700_100_000), device(2, "iOS Safari", null)],
+      },
+    }),
+  );
+  await page.route("**/api/lan/pairing", route => route.fulfill({ json: { code: "12345678", expires_in: 300 } }));
+  await page.getByRole("button", { name: "設定", exact: true }).click();
+  await expect(page.getByText("還沒使用過")).toBeVisible();
+  await expect(page.getByText(/最後使用/)).toBeVisible();
+  await page.getByRole("button", { name: "新增裝置" }).click();
+  await expect(page.getByText("12345678")).toBeVisible();
+  await expect(page.getByRole("img", { name: "用手機掃描就會自動配對" })).toBeVisible();
+});
+
+test("on a phone-sized screen one column shows at a time, switched from the bar at the bottom", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const tabs = page.getByRole("navigation", { name: "切換畫面" });
+  await expect(tabs).toBeVisible();
+  // 一開始看到 Tag；分類和已選清單收起來。
+  await expect(chip(page, "long_hair")).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Tag 分類" })).toBeHidden();
+
+  await chip(page, "long_hair").click();
+  await expect(tabs.getByRole("button", { name: "已選 1" })).toBeVisible();
+
+  await tabs.getByRole("button", { name: "分類" }).click();
+  await expect(page.getByRole("navigation", { name: "Tag 分類" })).toBeVisible();
+  await expect(chip(page, "long_hair")).toBeHidden();
+  // 在分類裡選一頁會自動回到 Tag。
+  await page.getByRole("button", { name: "常用 Tag 總覽" }).click();
+  await expect(chip(page, "long_hair")).toBeVisible();
+
+  await tabs.getByRole("button", { name: "已選 1" }).click();
+  await expect(page.getByRole("heading", { name: /已選/ })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Tag 分類" })).toBeHidden();
+});
+
+test("on a wide screen there is no switching bar and every column shows", async ({ page }) => {
+  await expect(page.getByRole("navigation", { name: "切換畫面" })).toBeHidden();
+  await expect(page.getByRole("navigation", { name: "Tag 分類" })).toBeVisible();
+});
+
 test("a search the Tag Database cannot answer is guessed by the AI, and only real tags are offered", async ({ page }) => {
   const search = page.getByRole("combobox", { name: "找 Tag" });
   await search.fill(AI_QUERY);

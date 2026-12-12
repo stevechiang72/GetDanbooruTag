@@ -35,6 +35,8 @@ export function App({ local = true }: { local?: boolean }) {
   // 滑鼠停在 Tag 上顯示範例縮圖（ADR 0022）；存在這個瀏覽器，預設開啟，離線版沒有。
   const [showExamples, setShowExamples] = useState(() => readPref("tagExamples") !== "off");
   // 右側欄寬度（拖曳左邊緣調整，存在這個瀏覽器）；null 是版面預設寬度。
+  // 窄螢幕（手機）一次只顯示一欄，底下的分頁列切換；寬螢幕三欄並排，這個值沒有作用。
+  const [pane, setPane] = useState<"browse" | "tags" | "list">("tags");
   const [trayWidth, setTrayWidth] = useState<number | null>(() => parseTrayWidth(readPref(TRAY_WIDTH_PREF)));
   const [next, setNext] = useState<NextPicks | null>(null);
   const [message, setMessage] = useState("");
@@ -218,6 +220,10 @@ export function App({ local = true }: { local?: boolean }) {
   const previewing = !results && place?.kind === "page";
   // 段落很多的頁面（常常一段只有一兩個 Tag）：每段排成一列，左邊段落名稱、右邊 Tag，頁首可以直接跳段。
   const manySections = previewing && content.length >= INDEX_FROM_SECTIONS;
+  // 搜尋或描述出了結果就切到中間欄（手機一次只看一欄）。
+  useEffect(() => {
+    if (results) setPane("tags");
+  }, [results]);
   const activeIndex = visibleResults.findIndex(item => item.name === activeResult);
 
   return (
@@ -252,6 +258,7 @@ export function App({ local = true }: { local?: boolean }) {
       </header>
       <div
         className="workspace"
+        data-pane={pane}
         style={trayWidth ? ({ "--tray-width": `${trayWidth}px` } as React.CSSProperties) : undefined}
       >
         <BrowserNav
@@ -260,7 +267,10 @@ export function App({ local = true }: { local?: boolean }) {
           ready={shelvesReady}
           place={results ? null : place}
           counts={{ recent: myTags.recent.length, favorites: myTags.favorites.length }}
-          onPick={target => void openPlace(target)}
+          onPick={target => {
+            void openPlace(target);
+            setPane("tags");
+          }}
         />
         <main className="stage">
           <div className="stage-head">
@@ -502,6 +512,19 @@ export function App({ local = true }: { local?: boolean }) {
           attempt={attempt}
         />
       </div>
+      <nav className="pane-tabs" aria-label="切換畫面">
+        {(
+          [
+            ["browse", "分類"],
+            ["tags", "Tag"],
+            ["list", `已選 ${list.tags.length + list.negative_tags.length}`],
+          ] as const
+        ).map(([key, label]) => (
+          <button key={key} type="button" aria-pressed={pane === key} onClick={() => setPane(key)}>
+            {label}
+          </button>
+        ))}
+      </nav>
       <TagExamples enabled={showExamples && database !== null && !standalone} />
       {showSettings && settings && (
         <SettingsModal

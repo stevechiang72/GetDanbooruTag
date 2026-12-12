@@ -11,6 +11,7 @@ import hashlib
 import ipaddress
 import secrets
 import socket
+import threading
 import time
 from collections.abc import Callable
 from contextvars import ContextVar
@@ -27,6 +28,8 @@ SETTING_KEY = "lan_enabled"
 PAIRING_SECONDS = 300
 MAX_PAIRING_ATTEMPTS = 5
 MAX_DEVICE_NAME = 40
+# A device's last-used time is written at most this often, so browsing does not write to the database.
+TOUCH_SECONDS = 60
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
 # Routes that never answer a paired device: only this machine configures the app.
 LOCAL_ONLY_PREFIXES = ("/api/credentials", "/api/backup")
@@ -89,6 +92,9 @@ class LanAccess:
         self._code: str | None = None
         self._expires = 0.0
         self._failures = 0
+        # Routes run in a thread pool: the code, its attempts and the touch times change together.
+        self._lock = threading.Lock()
+        self._touched: dict[str, float] = {}
 
     def enabled(self) -> bool:
         return self._settings.get().get(SETTING_KEY) == "1"
@@ -96,31 +102,43 @@ class LanAccess:
     def set_enabled(self, value: bool) -> None:
         self._settings.update({SETTING_KEY: "1" if value else "0"})
         if not value:
-            self._code = None
+            with self._lock:
+                self._code = None
 
     def start_pairing(self) -> tuple[str, int]:
-        self._code = f"{secrets.randbelow(10**8):08d}"
-        self._expires = self._clock() + PAIRING_SECONDS
-        self._failures = 0
-        return self._code, PAIRING_SECONDS
+        with self._lock:
+            self._code = f"{secrets.randbelow(10**8):08d}"
+            self._expires = self._clock() + PAIRING_SECONDS
+            self._failures = 0
+            return self._code, PAIRING_SECONDS
 
     def pair(self, code: str, name: str) -> str | None:
         """The new device's token when the code is the pending one, else None. Five misses cancel the code."""
-        if self._code is None or self._clock() > self._expires:
-            self._code = None
-            return None
-        if not secrets.compare_digest(code.strip(), self._code):
-            self._failures += 1
-            if self._failures >= MAX_PAIRING_ATTEMPTS:
+        with self._lock:
+            if self._code is None or self._clock() > self._expires:
                 self._code = None
-            return None
-        self._code = None
+                return None
+            if not secrets.compare_digest(code.strip(), self._code):
+                self._failures += 1
+                if self._failures >= MAX_PAIRING_ATTEMPTS:
+                    self._code = None
+                return None
+            self._code = None
         token = secrets.token_urlsafe(32)
         self._devices.add_lan_device(name.strip()[:MAX_DEVICE_NAME] or "未命名裝置", hash_token(token), self._clock())
         return token
 
     def is_paired(self, token: str | None) -> bool:
-        return bool(token) and self._devices.has_lan_device(hash_token(token or ""))
+        if not token:
+            return False
+        hashed = hash_token(token)
+        if not self._devices.has_lan_device(hashed):
+            return False
+        now = self._clock()
+        if now - self._touched.get(hashed, 0.0) >= TOUCH_SECONDS:
+            self._touched[hashed] = now
+            self._devices.touch_lan_device(hashed, now)
+        return True
 
     def devices(self) -> list[dict[str, Any]]:
         return self._devices.list_lan_devices()

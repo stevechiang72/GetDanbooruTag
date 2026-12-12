@@ -193,15 +193,20 @@ class MemoryLanDeviceStore:
 
     def add_lan_device(self, name: str, token_hash: str, created_at: float) -> int:
         device_id, self._next = self._next, self._next + 1
-        self._devices[device_id] = {"id": device_id, "name": name, "token_hash": token_hash, "created_at": created_at}
+        self._devices[device_id] = {"id": device_id, "name": name, "token_hash": token_hash, "created_at": created_at, "last_seen": None}
         return device_id
 
     def has_lan_device(self, token_hash: str) -> bool:
         return any(device["token_hash"] == token_hash for device in self._devices.values())
 
+    def touch_lan_device(self, token_hash: str, at: float) -> None:
+        for device in self._devices.values():
+            if device["token_hash"] == token_hash:
+                device["last_seen"] = at
+
     def list_lan_devices(self) -> list[dict[str, Any]]:
         return [
-            {"id": d["id"], "name": d["name"], "created_at": d["created_at"]} for d in self._devices.values()
+            {key: device[key] for key in ("id", "name", "created_at", "last_seen")} for device in self._devices.values()
         ]
 
     def remove_lan_device(self, device_id: int) -> bool:

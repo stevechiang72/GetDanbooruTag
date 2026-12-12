@@ -651,3 +651,42 @@ input, select {
   .pick[data-drop="after"] { border-block-end: 3px solid Highlight; border-inline-end: 3px solid Highlight; }
 }
 @media (prefers-reduced-motion: reduce) { .chip { transition: none; } .chip:active { transform: none; } }
+
+/* ---------- 手機：一次一欄，底下分頁列切換 ---------- */
+.pane-tabs { display: none; }
+@media (max-width: 760px) {
+  :root { --topbar: auto; }
+  body { padding-block-end: calc(3.4rem + env(safe-area-inset-bottom)); }
+  .topbar { flex-wrap: wrap; block-size: auto; gap: .4rem .6rem; padding: .5rem .75rem; }
+  .brand { font-size: .9rem; }
+  .brand span { display: none; }
+  /* 頂列跟著頁面捲走，把畫面留給 Tag；第一列「標題・設定」，第二列「輸入方式」，第三列「輸入框・搜尋」。 */
+  .topbar { position: static; }
+  .searchbox { order: 3; flex: 1 1 100%; flex-wrap: wrap; }
+  .query-mode { flex-basis: 100%; justify-content: center; }
+  .searchbox input[type="search"] { flex: 1 1 0; }
+  .topbar .settings { margin-inline-start: auto; }
+  .database-summary { display: none; }
+  .workspace { display: block; }
+  .workspace > .shelves, .workspace > .taglist, .workspace > .stage, .workspace > .tray-resizer { display: none; }
+  .workspace[data-pane="browse"] > .shelves, .workspace[data-pane="list"] > .taglist, .workspace[data-pane="tags"] > .stage { display: block; }
+  .shelves, .taglist { position: static; max-block-size: none; overflow: visible; border-inline-end: 0; scrollbar-gutter: auto; }
+  .stage { padding: .75rem .75rem 0; }
+  .stage-head { flex-wrap: wrap; }
+  .pane-tabs {
+    position: fixed;
+    inset: auto 0 0 0;
+    z-index: 6;
+    display: flex;
+    gap: .4rem;
+    padding: .4rem .6rem calc(.4rem + env(safe-area-inset-bottom));
+    background: #10141cf2;
+    border-block-start: 1px solid var(--line);
+    backdrop-filter: blur(8px);
+  }
+  .pane-tabs button { flex: 1; min-block-size: 2.6rem; background: #1c2230; }
+  .pane-tabs button[aria-pressed="true"] { background: var(--accent); }
+}
+.lan-qr { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; margin-block: .6rem; }
+.lan-qr .qr { inline-size: 9rem; block-size: 9rem; border-radius: 8px; flex: none; }
+.lan-qr p { flex: 1 1 12rem; margin: 0; }

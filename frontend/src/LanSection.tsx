@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { request } from "./api";
+import { QrCode } from "./QrCode";
 
-type Device = { id: number; name: string; created_at: number };
+type Device = { id: number; name: string; created_at: number; last_seen: number | null };
 type Lan = { enabled: boolean; listening: boolean; urls: string[]; devices: Device[] };
 type Pairing = { code: string; until: number };
 
@@ -73,9 +74,17 @@ export function LanSection({ attempt }: { attempt: (action: () => Promise<void>)
             新增裝置
           </button>
           {pairing && remaining > 0 && (
-            <p className="lan-code" aria-live="polite">
-              配對碼 <strong>{pairing.code}</strong>（{Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, "0")} 內有效，只能用一次）
-            </p>
+            <>
+              <p className="lan-code" aria-live="polite">
+                配對碼 <strong>{pairing.code}</strong>（{Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, "0")} 內有效，只能用一次）
+              </p>
+              {lan.urls[0] && (
+                <div className="lan-qr">
+                  <QrCode text={`${lan.urls[0]}/#pair=${pairing.code}`} label="用手機掃描就會自動配對" />
+                  <p>用手機相機掃描，就會開啟並自動配對（網址：{lan.urls[0]}）。</p>
+                </div>
+              )}
+            </>
           )}
         </>
       )}
@@ -85,7 +94,10 @@ export function LanSection({ attempt }: { attempt: (action: () => Promise<void>)
             <li key={device.id}>
               <span>
                 {device.name}
-                <small>（{new Date(device.created_at * 1000).toLocaleDateString()} 配對）</small>
+                <small>
+                  （{new Date(device.created_at * 1000).toLocaleDateString()} 配對，
+                  {device.last_seen ? `最後使用 ${new Date(device.last_seen * 1000).toLocaleString()}` : "還沒使用過"}）
+                </small>
               </span>
               <button type="button" className="ghost" onClick={() => void remove(device)}>
                 移除
