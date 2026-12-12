@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createSerialQueue, isAbort, readPref, replaceAbort, request, writePref } from "./api";
 import { BrowserNav, type Place } from "./BrowserNav";
+import { canCollapse, previewTags } from "./sectionPreview";
 import { SettingsModal } from "./SettingsModal";
 import { ChipGrid } from "./TagChip";
 import { TagListPanel } from "./TagListPanel";
@@ -107,6 +108,8 @@ export function App() {
   // 顯示在訊息列、旁邊附「復原」按鈕的訊息（清空之後）；清單再改過就不再顯示按鈕。
   const [undoMessage, setUndoMessage] = useState("");
   const [showSettings, setShowSettings] = useState(false);
+  /** 分類頁裡已經按過「顯示全部」的段落（頁面 id 與段落），點選 Tag 或換頁回來都維持展開。 */
+  const [expandedSections, setExpandedSections] = useState<ReadonlySet<string>>(() => new Set());
   // 最近用過與收藏（ADR 0016）；editingFavorites 是「我的收藏」頁的整理模式（點一下取消或加回收藏）。
   const [myTags, setMyTags] = useState<MyTags>({ recent: [], favorites: [], recent_limit: 0 });
   const [editingFavorites, setEditingFavorites] = useState(false);
@@ -786,6 +789,8 @@ export function App() {
   const favoriteSet = useMemo(() => new Set(myTags.favorites), [myTags.favorites]);
   const showingMine = !results && (place?.kind === "recent" || place?.kind === "favorites");
   const organizing = !results && place?.kind === "favorites" && editingFavorites;
+  // 只有 Danbooru 的 Tag 群組頁會很長；常用、最近、收藏與搜尋結果都全列。
+  const previewing = !results && place?.kind === "page";
 
   return (
     <div className="app">
@@ -1004,13 +1009,23 @@ export function App() {
                     action={state => (state ? "已收藏：點一下取消收藏" : "已取消收藏：點一下加回來")}
                   />
                 ) : (
-                  <ChipGrid
+                  <PreviewedSection
                     items={section.candidates}
-                    groups={groups}
-                    stateOf={stateOf}
-                    onToggle={toggle}
-                    favorites={favoriteSet}
-                    onFavorite={setFavorite}
+                    sectionKey={place?.kind === "page" ? `${place.id}|${index}:${section.title}` : null}
+                    expanded={expandedSections}
+                    onExpanded={setExpandedSections}
+                    previewing={previewing}
+                    render={items => (
+                      <ChipGrid
+                        items={items}
+                        groups={groups}
+                        stateOf={stateOf}
+                        onToggle={toggle}
+                        favorites={favoriteSet}
+                        onFavorite={setFavorite}
+                      />
+                    )}
+                    picked={tag => stateOf(tag) !== null}
                   />
                 )}
               </section>
@@ -1132,5 +1147,36 @@ export function App() {
         />
       )}
     </div>
+  );
+}
+
+type PreviewedSectionProps = {
+  items: Candidate[];
+  sectionKey: string | null;
+  expanded: ReadonlySet<string>;
+  onExpanded: (next: ReadonlySet<string>) => void;
+  previewing: boolean;
+  render: (items: Candidate[]) => React.ReactNode;
+  picked: (tag: string) => boolean;
+};
+
+/** 一段 Tag：太多時先列最常用的，後面接「顯示全部」；展開後可以再收起。 */
+function PreviewedSection({ items, sectionKey, expanded, onExpanded, previewing, render, picked }: PreviewedSectionProps) {
+  if (!previewing || sectionKey === null || !canCollapse(items.length)) return <>{render(items)}</>;
+  const open = expanded.has(sectionKey);
+  const { shown, hidden } = previewTags(items, picked, open);
+  const toggle = () => {
+    const next = new Set(expanded);
+    if (open) next.delete(sectionKey);
+    else next.add(sectionKey);
+    onExpanded(next);
+  };
+  return (
+    <>
+      {render(shown)}
+      <button type="button" className="link show-all" aria-expanded={open} onClick={toggle}>
+        {open ? "收起，只列常用的" : `顯示全部 ${items.length} 個（還有 ${hidden} 個）`}
+      </button>
+    </>
   );
 }
