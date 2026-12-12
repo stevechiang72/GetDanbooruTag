@@ -39,3 +39,11 @@ export function previewTags<T extends { name: string }>(
   const shown = items.filter((item, index) => index < count || picked(item.name));
   return { shown, hidden: items.length - shown.length };
 }
+
+/** 展開或收起一段：回傳新的集合，不動原本的。 */
+export function toggleExpanded(expanded: ReadonlySet<string>, key: string): ReadonlySet<string> {
+  const next = new Set(expanded);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  return next;
+}

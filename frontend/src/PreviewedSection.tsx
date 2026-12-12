@@ -1,11 +1,12 @@
-import { canCollapse, previewTags } from "./sectionPreview";
+import { canCollapse, previewTags, toggleExpanded } from "./sectionPreview";
 import type { Candidate } from "./types";
 
 type Props = {
   items: Candidate[];
   sectionKey: string | null;
   expanded: ReadonlySet<string>;
-  onExpanded: (next: ReadonlySet<string>) => void;
+  /** 給更新函式而不是新的集合：同一瞬間連按好幾段的「顯示全部」，每一次都從最新的集合算起。 */
+  onExpanded: (update: (current: ReadonlySet<string>) => ReadonlySet<string>) => void;
   previewing: boolean;
   render: (items: Candidate[]) => React.ReactNode;
   picked: (tag: string) => boolean;
@@ -18,12 +19,7 @@ export function PreviewedSection({ items, sectionKey, expanded, onExpanded, prev
   if (!previewing || sectionKey === null || !canCollapse(items.length, sections)) return <>{render(items)}</>;
   const open = expanded.has(sectionKey);
   const { shown, hidden } = previewTags(items, picked, open, sections);
-  const toggle = () => {
-    const next = new Set(expanded);
-    if (open) next.delete(sectionKey);
-    else next.add(sectionKey);
-    onExpanded(next);
-  };
+  const toggle = () => onExpanded(current => toggleExpanded(current, sectionKey));
   return (
     <>
       {render(shown)}

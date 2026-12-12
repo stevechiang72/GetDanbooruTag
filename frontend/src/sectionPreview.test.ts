@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_PER_SECTION, MIN_PER_SECTION, canCollapse, previewCount, previewTags } from "./sectionPreview";
+import { MAX_PER_SECTION, MIN_PER_SECTION, canCollapse, previewCount, previewTags, toggleExpanded } from "./sectionPreview";
 
 const tags = (count: number) => Array.from({ length: count }, (_, index) => ({ name: `tag_${index}` }));
 const none = () => false;
@@ -39,5 +39,21 @@ describe("previewTags", () => {
 
   it("lists everything once expanded", () => {
     expect(previewTags(tags(100), none, true, 1)).toEqual({ shown: tags(100), hidden: 0 });
+  });
+});
+
+describe("toggleExpanded", () => {
+  it("opens a closed section and closes an open one, without touching the old set", () => {
+    const closed: ReadonlySet<string> = new Set();
+    const open = toggleExpanded(closed, "page|0:a");
+    expect([...open]).toEqual(["page|0:a"]);
+    expect(closed.size).toBe(0);
+    expect(toggleExpanded(open, "page|0:a").size).toBe(0);
+  });
+
+  it("keeps every section opened in a quick row when each toggle builds on the last result", () => {
+    // 連按好幾段：每次都從上一次的結果算起（React 的更新函式就是這樣依序套用），不會只剩最後一段。
+    const result = ["a", "b", "c"].reduce<ReadonlySet<string>>((current, key) => toggleExpanded(current, key), new Set());
+    expect([...result].sort()).toEqual(["a", "b", "c"]);
   });
 });
