@@ -15,5 +15,6 @@ export function sectionFromKeys(event: { shiftKey: boolean }): "negative" | unde
 }
 
 /** 提示文字裡「放進負面」的各種做法，所有提示共用，改一處就好。 */
-export const NEGATIVE_PICK_HINT = "右鍵或 Shift+點擊";
+/** 長按是給沒有右鍵與 Shift 的觸控螢幕。 */
+export const NEGATIVE_PICK_HINT = "右鍵、Shift+點擊或長按";
 

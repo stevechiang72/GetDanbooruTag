@@ -175,6 +175,62 @@ test("the settings show a QR code with the pairing code, and when each device wa
   await expect(page.getByRole("img", { name: "用手機掃描就會自動配對" })).toBeVisible();
 });
 
+test("copying works without navigator.clipboard (a phone on http), and asks for a manual copy when nothing works", async ({ page }) => {
+  // 手機用 http://192.168.x.x 連線時沒有 navigator.clipboard；先走舊方法。
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", { value: undefined });
+    (window as unknown as { copied: string[] }).copied = [];
+    document.execCommand = (command: string) => {
+      if (command !== "copy") return false;
+      (window as unknown as { copied: string[] }).copied.push(document.getSelection()?.toString() ?? "");
+      return true;
+    };
+  });
+  await page.reload();
+  await chip(page, "long_hair").click();
+  await page.getByRole("button", { name: "複製 Prompt", exact: true }).click();
+  await expect(page.getByText(/已複製/)).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { copied: string[] }).copied)).toEqual([expect.stringContaining("long_hair")]);
+
+  // 舊方法也不行：跳出文字框讓使用者自己複製，文字已經選好。
+  await page.evaluate(() => {
+    document.execCommand = () => false;
+  });
+  await page.getByRole("button", { name: "複製 Prompt", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "手動複製" });
+  await expect(dialog).toBeVisible();
+  const field = dialog.getByRole("textbox");
+  await expect(field).toHaveValue(/long_hair/);
+  expect(await field.evaluate((element: HTMLTextAreaElement) => element.selectionEnd - element.selectionStart)).toBeGreaterThan(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+});
+
+test("holding a tag with a finger puts it in the negative list, a quick tap adds it as usual", async ({ page }) => {
+  const long = chip(page, "long_hair");
+  const touch = { pointerType: "touch", pointerId: 7, isPrimary: true, bubbles: true };
+  // 輕點：照目前的模式加入。
+  await long.dispatchEvent("pointerdown", touch);
+  await long.dispatchEvent("pointerup", touch);
+  await long.click();
+  await expect(long).toHaveAttribute("data-state", "positive");
+  await long.click();
+  await expect(long).not.toHaveAttribute("data-state", /./);
+
+  // 按住不放：放進負面，放開後的那一下點擊不再切換回去。
+  await long.dispatchEvent("pointerdown", touch);
+  await page.waitForTimeout(650);
+  await long.dispatchEvent("pointerup", touch);
+  await long.click();
+  await expect(long).toHaveAttribute("data-state", "negative");
+
+  // 滑鼠按著不放不算長按。
+  const short = chip(page, "short_hair");
+  await short.dispatchEvent("pointerdown", { pointerType: "mouse", pointerId: 1, isPrimary: true, bubbles: true });
+  await page.waitForTimeout(650);
+  await expect(short).not.toHaveAttribute("data-state", /./);
+});
+
 test("on a phone-sized screen one column shows at a time, switched from the bar at the bottom", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   const tabs = page.getByRole("navigation", { name: "切換畫面" });
@@ -186,6 +242,11 @@ test("on a phone-sized screen one column shows at a time, switched from the bar 
   await chip(page, "long_hair").click();
   await expect(tabs.getByRole("button", { name: "已選 1" })).toBeVisible();
 
+  // 手機沒有右鍵與 Shift：在 Tag 欄上方切到「加入負面」，再點就放進負面。
+  await page.getByRole("group", { name: "點選 Tag 加入到" }).getByRole("button", { name: "加入負面" }).click();
+  await chip(page, "short_hair").click();
+  await expect(chip(page, "short_hair")).toHaveAttribute("data-state", "negative");
+
   await tabs.getByRole("button", { name: "分類" }).click();
   await expect(page.getByRole("navigation", { name: "Tag 分類" })).toBeVisible();
   await expect(chip(page, "long_hair")).toBeHidden();
@@ -193,7 +254,7 @@ test("on a phone-sized screen one column shows at a time, switched from the bar 
   await page.getByRole("button", { name: "常用 Tag 總覽" }).click();
   await expect(chip(page, "long_hair")).toBeVisible();
 
-  await tabs.getByRole("button", { name: "已選 1" }).click();
+  await tabs.getByRole("button", { name: "已選 2" }).click();
   await expect(page.getByRole("heading", { name: /已選/ })).toBeVisible();
   await expect(page.getByRole("navigation", { name: "Tag 分類" })).toBeHidden();
 });

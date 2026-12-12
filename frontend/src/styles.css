@@ -690,3 +690,16 @@ input, select {
 .lan-qr { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; margin-block: .6rem; }
 .lan-qr .qr { inline-size: 9rem; block-size: 9rem; border-radius: 8px; flex: none; }
 .lan-qr p { flex: 1 1 12rem; margin: 0; }
+
+.mobile-mode { display: none; }
+.manual-copy textarea { inline-size: 100%; font-family: ui-monospace, monospace; }
+/* 觸控螢幕：長按 Tag 是放進負面，不要讓它同時跳出選取文字或系統選單。 */
+@media (hover: none) {
+  .chip { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
+}
+@media (max-width: 760px) {
+  .mobile-mode { display: flex; gap: .4rem; margin-block-end: .6rem; }
+  .mobile-mode button { flex: 1; min-block-size: 2.4rem; background: #1c2230; }
+  .mobile-mode button[aria-pressed="true"] { background: var(--accent); }
+  .mobile-mode button[aria-pressed="true"]:nth-child(2) { background: #b34a5e; }
+}

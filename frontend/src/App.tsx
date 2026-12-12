@@ -273,6 +273,19 @@ export function App({ local = true }: { local?: boolean }) {
           }}
         />
         <main className="stage">
+          {/* 手機沒有右鍵與 Shift：在 Tag 欄就能切換點選加入到哪裡（寬螢幕在右側欄切換，這裡不顯示）。 */}
+          <div className="mobile-mode" role="group" aria-label="點選 Tag 加入到">
+            {(
+              [
+                ["positive", "加入正向"],
+                ["negative", "加入負面"],
+              ] as const
+            ).map(([key, label]) => (
+              <button key={key} type="button" aria-pressed={mode === key} onClick={() => chooseMode(key)}>
+                {label}
+              </button>
+            ))}
+          </div>
           <div className="stage-head">
             <div>
               <h2>

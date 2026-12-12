@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { request, writePref } from "./api";
+import { copyText } from "./clipboard";
 import { copyName } from "./listName";
+import { ManualCopy } from "./ManualCopy";
 import { addedTerms } from "./trigger";
 import { importSummary, type ImageImport, type ImageOutcome } from "./imageImport";
 import { PickedTags } from "./PickedTags";
@@ -112,6 +114,8 @@ export function TagListPanel({
   const triggerTimer = useRef<number | undefined>(undefined);
   // 正把檔案拖到右側欄上（顯示可以放下匯入的提示）。
   const [fileOver, setFileOver] = useState(false);
+  // 瀏覽器不讓程式自動複製時，把要複製的文字交給使用者自己複製。
+  const [manualCopy, setManualCopy] = useState<string | null>(null);
 
   // 檔案沒放準（落在右側欄外）時什麼都不做，免得瀏覽器直接打開圖片、離開這個頁面。
   useEffect(() => {
@@ -213,7 +217,10 @@ export function TagListPanel({
         () => true,
       );
       if (!data) return;
-      await navigator.clipboard.writeText(data.text);
+      if (!(await copyText(data.text))) {
+        setManualCopy(data.text);
+        return;
+      }
       const unresolved = data.unresolved?.length
         ? `（${data.unresolved.length} 個 Tag 無法向 Danbooru 確認分類，已依名稱判斷）`
         : "";
@@ -785,6 +792,7 @@ export function TagListPanel({
           event.target.value = "";
         }}
       />
+      {manualCopy !== null && <ManualCopy text={manualCopy} onClose={() => setManualCopy(null)} />}
     </aside>
   );
 }

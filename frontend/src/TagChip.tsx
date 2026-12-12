@@ -1,6 +1,11 @@
+import { useRef } from "react";
 import { groupHue } from "./groups";
 import { NEGATIVE_PICK_HINT, sectionFromKeys } from "./keyNav";
 import type { Candidate, Section, TagGroup } from "./types";
+
+/** 按住這麼久算長按，之後這段時間內的點擊與選單事件不再處理。 */
+const LONG_PRESS_MS = 500;
+const LONG_PRESS_AFTERMATH_MS = 900;
 
 export function compactCount(count: number): string {
   if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
@@ -43,6 +48,13 @@ type ChipProps = {
 
 /** 一個 Tag 就是一顆按鈕：點一下加入或移除，右鍵或 Shift+點擊（鍵盤上 Shift+Enter）直接放進負面。 */
 export function TagChip({ item, groups, state, onToggle, action, id, active, favorite, onFavorite }: ChipProps) {
+  // 觸控螢幕沒有右鍵與 Shift：按住不放就放進負面。計時到了就算長按，鬆手後那次點擊與（Android 會有的）選單事件都略過。
+  const hold = useRef<{ timer: number | null; firedAt: number }>({ timer: null, firedAt: 0 });
+  const cancelHold = () => {
+    if (hold.current.timer !== null) window.clearTimeout(hold.current.timer);
+    hold.current.timer = null;
+  };
+  const justHeld = () => Date.now() - hold.current.firedAt < LONG_PRESS_AFTERMATH_MS;
   const chip = (
     <button
       type="button"
@@ -55,9 +67,25 @@ export function TagChip({ item, groups, state, onToggle, action, id, active, fav
       aria-pressed={state !== null}
       title={chipTitle(item, state, action)}
       style={item.group ? ({ "--hue": groupHue(item.group, groups) } as React.CSSProperties) : undefined}
-      onClick={event => onToggle(item, sectionFromKeys(event))}
+      onPointerDown={event => {
+        if (event.pointerType === "mouse") return;
+        cancelHold();
+        hold.current.timer = window.setTimeout(() => {
+          hold.current = { timer: null, firedAt: Date.now() };
+          navigator.vibrate?.(15);
+          onToggle(item, "negative");
+        }, LONG_PRESS_MS);
+      }}
+      onPointerUp={cancelHold}
+      onPointerCancel={cancelHold}
+      onPointerLeave={cancelHold}
+      onClick={event => {
+        if (justHeld()) return;
+        onToggle(item, sectionFromKeys(event));
+      }}
       onContextMenu={event => {
         event.preventDefault();
+        if (justHeld()) return;
         onToggle(item, "negative");
       }}
       onKeyDown={
