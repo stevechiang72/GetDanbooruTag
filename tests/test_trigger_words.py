@@ -146,15 +146,38 @@ def test_removing_a_term_unpicks_only_the_tag_it_picked():
     assert body["trigger_links"] == {}
 
 
-def test_a_tag_removed_by_hand_stays_out_while_its_term_stays():
+def test_removing_a_linked_tag_takes_its_term_out_of_the_text_and_the_prompt():
+    client = build()
+    client.put("/api/tag-list/trigger", json={"text": "sks, blue hair, <lora:abc:0.8>"})
+
+    body = client.post("/api/tag-list/items/remove", json={"tag": "blue_hair"}).json()
+
+    assert body["tags"] == []
+    assert body["trigger"] == "sks, <lora:abc:0.8>"
+    assert body["trigger_links"] == {}
+    assert client.get("/api/tag-list/export", params={"format": "prompt"}).json()["text"] == "sks, <lora:abc:0.8>"
+
+
+def test_removing_a_tag_that_is_not_linked_leaves_the_trigger_text_alone():
+    client = build()
+    client.put("/api/tag-list/trigger", json={"text": "sks, blue hair"})
+    client.post("/api/tag-list/items", json={"tag": "smile"})
+
+    body = client.post("/api/tag-list/items/remove", json={"tag": "smile"}).json()
+
+    assert body["trigger"] == "sks, blue hair"
+    assert body["trigger_links"] == {"blue_hair": True}
+
+
+def test_a_term_that_is_gone_does_not_come_back_with_the_next_edit():
     client = build()
     client.put("/api/tag-list/trigger", json={"text": "blue hair"})
     client.post("/api/tag-list/items/remove", json={"tag": "blue_hair"})
 
-    body = client.put("/api/tag-list/trigger", json={"text": "blue hair, sks"}).json()
+    body = client.put("/api/tag-list/trigger", json={"text": "sks"}).json()
 
     assert body["tags"] == []
-    assert body["trigger_links"] == {"blue_hair": True}
+    assert body["trigger"] == "sks"
 
 
 def test_undo_puts_the_text_and_the_tags_back_together_and_other_list_changes_keep_the_text():

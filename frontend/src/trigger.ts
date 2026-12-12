@@ -23,6 +23,18 @@ export function mergeTrigger(current: ActiveList, previousLinks: Record<string, 
   };
 }
 
+/**
+ * 拿掉一個連動的 Tag 時，順手把觸發詞裡寫成同一個 Tag 的詞也拿掉（ADR 0018），Prompt 才不會還留著它。
+ * 這只是畫面先改：用別名或中文寫的詞要伺服器對照過才知道，之後以伺服器的回應為準。
+ */
+export function dropLinkedTerm(list: ActiveList, tag: string): Pick<ActiveList, "trigger" | "trigger_links"> {
+  if (!(tag in list.trigger_links)) return { trigger: list.trigger, trigger_links: list.trigger_links };
+  const { [tag]: _gone, ...links } = list.trigger_links;
+  const terms = list.trigger.split(/[,\n，、]/).map(term => term.trim()).filter(Boolean);
+  const kept = terms.filter(term => term.trim().toLowerCase().replace(/\s+/g, "_") !== tag);
+  return { trigger: kept.length === terms.length ? list.trigger : kept.join(", "), trigger_links: links };
+}
+
 /** 套用 LoRA 預設時要加上的詞：preset 裡以逗號分隔、current 還沒有的詞（照 preset 的順序）。 */
 export function addedTerms(current: string, preset: string): string[] {
   const split = (text: string) => text.split(",").map(term => term.trim()).filter(Boolean);

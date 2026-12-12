@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { createSerialQueue, request } from "./api";
 import { changed, emptyHistory, record, redo, undo, type History } from "./history";
 import { moveBefore } from "./listOrder";
-import { mergeTrigger } from "./trigger";
+import { dropLinkedTerm, mergeTrigger } from "./trigger";
 import type { ActiveList, Section, TriggerResult } from "./types";
 
 type Options = {
@@ -214,7 +214,9 @@ export function useActiveList({ setMessage, attempt, nameOf, onClear, onAdded }:
     if (action === "remove") delete weights[tag];
     if (action === "positive") tags.push(tag);
     if (action === "negative") negative.push(tag);
-    showList({ ...previous, tags, negative_tags: negative, weights });
+    // 拿掉連動的 Tag 時，它在觸發詞裡的詞也一起拿掉；只有從正向拿掉才算，移到負面時連動維持原樣。
+    const dropped = action === "remove" && previous.tags.includes(tag) ? dropLinkedTerm(previous, tag) : {};
+    showList({ ...previous, tags, negative_tags: negative, weights, ...dropped });
     recordStep(
       previous,
       action === "remove" ? `移除「${nameOf(tag)}」` : `加入${action === "negative" ? "負面" : ""}「${nameOf(tag)}」`,

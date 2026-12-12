@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addedTerms, mergeTrigger } from "./trigger";
+import { addedTerms, dropLinkedTerm, mergeTrigger } from "./trigger";
 import type { ActiveList } from "./types";
 
 const list = (tags: string[], extra: Partial<ActiveList> = {}): ActiveList => ({
@@ -50,5 +50,23 @@ describe("addedTerms", () => {
     expect(addedTerms("sks2, smile", "sks, <lora:a:0.8>")).toEqual(["sks", "<lora:a:0.8>"]);
     expect(addedTerms("sks, <lora:a:0.8>, smile", " sks ,<lora:a:0.8>")).toEqual([]);
     expect(addedTerms("sks", "sks, blue hair")).toEqual(["blue hair"]);
+  });
+});
+
+describe("dropLinkedTerm", () => {
+  const list = {
+    tags: ["blue_hair"],
+    negative_tags: [],
+    weights: {},
+    trigger: "sks, Blue Hair, <lora:a:0.8>",
+    trigger_links: { blue_hair: true },
+  };
+
+  it("takes the term and the link out", () => {
+    expect(dropLinkedTerm(list, "blue_hair")).toEqual({ trigger: "sks, <lora:a:0.8>", trigger_links: {} });
+  });
+
+  it("leaves an unlinked tag alone", () => {
+    expect(dropLinkedTerm(list, "smile")).toEqual({ trigger: list.trigger, trigger_links: list.trigger_links });
   });
 });

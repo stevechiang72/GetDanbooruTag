@@ -78,6 +78,17 @@ def resolve(
     return linked, unmatched
 
 
+def without_tag(text: str, tag: str, tags_of: Callable[[str], list[str]]) -> str:
+    """The trigger text with every term that links to `tag` taken out; unchanged when none does.
+
+    `tags_of` gives the tags one term links to (as `resolve` would). The remaining terms keep their
+    order and are joined the way they are exported, with `, `.
+    """
+    terms = split_terms(text)
+    kept = [term for term in terms if tag not in tags_of(term)]
+    return text if len(kept) == len(terms) else ", ".join(kept)
+
+
 def plan_links(
     links: dict[str, bool], positive: list[str], negative: list[str], tags: list[str]
 ) -> tuple[dict[str, bool], list[str], list[str]]:

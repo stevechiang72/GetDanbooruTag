@@ -36,7 +36,7 @@ from ..png_prompt import extract_prompts, parse_prompt_tags, read_png_text_chunk
 from ..prompt_rules import find_conflicts
 from ..protocols import LocalizationStore, MappingStore, PersonalTagStore, TagGateway, TagListStore
 from ..tag_groups import CATALOG, classify
-from ..trigger_words import resolve
+from ..trigger_words import resolve, tag_name, term_key, without_tag
 from ..zh_fold import fold
 
 logger = logging.getLogger(__name__)
@@ -67,6 +67,34 @@ def register(
             found.update(resolve_terms(terms))
         return found
 
+    def resolve_links(text: str) -> tuple[list[str], list[str]]:
+        if danbooru_gateway is None:
+            raise DanbooruUnavailable("no tag gateway")
+        return resolve(
+            text,
+            verify=danbooru_gateway.verify_tags,
+            mapping=mapping_store.get_mapping if mapping_store else lambda _term: None,
+            catalog=catalog_terms,
+        )
+
+    def forget_trigger_of(tag: str) -> None:
+        """A linked tag taken out of the list takes its trigger term with it (ADR 0018), or it would still be in the Prompt."""
+        text, links = tag_list_store.get_trigger_of(tag_list_store.get_active_id())
+        if tag not in links:
+            return
+
+        def tags_of(term: str) -> list[str]:
+            try:
+                return resolve_links(term)[0]
+            except DanbooruUnavailable:
+                # Lookup down: the term spelled like the tag is still recognised.
+                key = term_key(term)
+                return [tag_name(key)] if key else []
+
+        remaining = without_tag(text, tag, tags_of)
+        if remaining != text:
+            tag_list_store.set_trigger(remaining, [name for name in links if name != tag])
+
     def active_state() -> ActiveListResponse:
         trigger, links = tag_list_store.get_trigger_of(tag_list_store.get_active_id())
         return ActiveListResponse(
@@ -89,14 +117,7 @@ def register(
         unmatched: list[str] = []
         tags: list[str] | None
         try:
-            if danbooru_gateway is None:
-                raise DanbooruUnavailable("no tag gateway")
-            tags, unmatched = resolve(
-                text,
-                verify=danbooru_gateway.verify_tags,
-                mapping=mapping_store.get_mapping if mapping_store else lambda _term: None,
-                catalog=catalog_terms,
-            )
+            tags, unmatched = resolve_links(text)
         except DanbooruUnavailable as error:
             # Keep the text and the links it already has; matching is retried on the next save.
             logger.error("Trigger word lookup failed: %s", type(error).__name__)
@@ -125,7 +146,10 @@ def register(
     @app.post("/api/tag-list/items/remove", response_model=ActiveListResponse)
     def remove_tag_from_list(request: RemoveTagRequest) -> ActiveListResponse:
         """Take one tag out of the active list in one step, so quick toggling never loses another change."""
+        was_picked = request.tag in tag_list_store.get_tags("positive")
         tag_list_store.remove_tag(request.tag)
+        if was_picked:
+            forget_trigger_of(request.tag)
         return active_state()
 
     @app.post("/api/tag-list/items/move", response_model=ActiveListResponse)
