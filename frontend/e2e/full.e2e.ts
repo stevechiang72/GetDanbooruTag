@@ -1,0 +1,105 @@
+import { expect, test, type Page } from "@playwright/test";
+import { chip, resetServer } from "./helpers";
+
+// 完整版（tests/e2e_server.py PORT full）：AI 的回答和範例圖都是測試伺服器寫好的，見它的 FULL_EDITION。
+const AI_QUERY = "撐著傘走在雨中";
+const EXAMPLES_DOWN = "red_hair";
+
+test.beforeEach(async ({ page, request }) => {
+  await resetServer(request);
+  await page.goto("/");
+  await expect(chip(page, "long_hair")).toBeVisible();
+});
+
+const examples = (page: Page, tag: string) => page.getByRole("tooltip", { name: `${tag} 的範例圖` });
+
+/** 記下頁面向伺服器要範例圖的次數。 */
+function countExampleRequests(page: Page) {
+  const asked: string[] = [];
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === "/api/tag-examples") asked.push(request.url());
+  });
+  return asked;
+}
+
+test("resting the pointer on a tag shows its three example pictures, and Esc hides them", async ({ page }) => {
+  await chip(page, "long_hair").hover();
+  const popover = examples(page, "long_hair");
+  await expect(popover).toBeVisible();
+  const pictures = popover.locator("img");
+  await expect(pictures).toHaveCount(3);
+  // 三張都真的載入了（不是破圖）。
+  await expect(async () => {
+    const widths = await pictures.evaluateAll(images => images.map(image => (image as HTMLImageElement).naturalWidth));
+    expect(widths).toEqual([8, 8, 8]);
+  }).toPass({ timeout: 5_000 });
+
+  await page.keyboard.press("Escape");
+  await expect(popover).toBeHidden();
+});
+
+test("a pointer that only passes over a tag asks for nothing", async ({ page }) => {
+  const asked = countExampleRequests(page);
+  await chip(page, "long_hair").hover();
+  await page.waitForTimeout(100);
+  await page.mouse.move(5, 5);
+  await page.waitForTimeout(700);
+  expect(asked).toEqual([]);
+  await expect(examples(page, "long_hair")).toBeHidden();
+
+  // 停久一點才抓，而且同一個 Tag 再看一次不再問伺服器。
+  await chip(page, "long_hair").hover();
+  await expect(examples(page, "long_hair").locator("img")).toHaveCount(3);
+  await page.mouse.move(5, 5);
+  await chip(page, "long_hair").hover();
+  await expect(examples(page, "long_hair").locator("img")).toHaveCount(3);
+  expect(asked).toHaveLength(1);
+});
+
+test("when Danbooru cannot be reached the popover says so instead of showing broken pictures", async ({ page }) => {
+  await chip(page, EXAMPLES_DOWN).hover();
+  const popover = examples(page, EXAMPLES_DOWN);
+  await expect(popover).toContainText("暫時無法連線 Danbooru");
+  await expect(popover.locator("img")).toHaveCount(0);
+});
+
+test("turning examples off in the settings stops them", async ({ page }) => {
+  const asked = countExampleRequests(page);
+  await page.getByRole("button", { name: "設定", exact: true }).click();
+  await page.getByRole("checkbox", { name: "滑鼠停在 Tag 上時顯示範例縮圖" }).uncheck();
+  await page.getByRole("button", { name: "×" }).click();
+
+  await chip(page, "smile").hover();
+  await page.waitForTimeout(800);
+  await expect(examples(page, "smile")).toBeHidden();
+  expect(asked).toEqual([]);
+
+  // 設定會記住：重新開啟頁面後還是關著。
+  await page.reload();
+  await chip(page, "smile").hover();
+  await page.waitForTimeout(800);
+  await expect(examples(page, "smile")).toBeHidden();
+});
+
+test("a search the Tag Database cannot answer is guessed by the AI, and only real tags are offered", async ({ page }) => {
+  const search = page.getByRole("combobox", { name: "找 Tag" });
+  await search.fill(AI_QUERY);
+  await search.press("Enter");
+  const results = page.locator("#search-results");
+  await expect(results.locator('.chip[data-tag="umbrella"]')).toBeVisible();
+  await expect(results.locator('.chip[data-tag="not_a_real_tag"]')).toHaveCount(0);
+});
+
+test("describing a scene turns it into existing tags", async ({ page }) => {
+  // 選項本身藏起來了，使用者點的是外面的文字。
+  await page.locator(".query-mode label", { hasText: "描述畫面（AI）" }).click();
+  await expect(page.getByRole("radio", { name: "描述畫面（AI）" })).toBeChecked();
+  const box = page.getByRole("combobox", { name: "描述畫面" });
+  await box.fill("教室裡微笑的長髮女學生");
+  await box.press("Enter");
+  const results = page.locator("#search-results");
+  await expect(results.locator('.chip[data-tag="long_hair"]')).toBeVisible();
+  await expect(results.locator('.chip[data-tag="smile"]')).toBeVisible();
+  await expect(results.locator('.chip[data-tag="made_up_scene_tag"]')).toHaveCount(0);
+  await expect(page.getByRole("status")).toContainText("AI 產生了 2 個 Tag");
+});
