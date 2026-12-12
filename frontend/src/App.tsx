@@ -34,9 +34,9 @@ export function App({ local = true }: { local?: boolean }) {
   const [restored, setRestored] = useState(0);
   // 滑鼠停在 Tag 上顯示範例縮圖（ADR 0022）；存在這個瀏覽器，預設開啟，離線版沒有。
   const [showExamples, setShowExamples] = useState(() => readPref("tagExamples") !== "off");
-  // 右側欄寬度（拖曳左邊緣調整，存在這個瀏覽器）；null 是版面預設寬度。
   // 窄螢幕（手機）一次只顯示一欄，底下的分頁列切換；寬螢幕三欄並排，這個值沒有作用。
   const [pane, setPane] = useState<"browse" | "tags" | "list">("tags");
+  // 右側欄寬度（拖曳左邊緣調整，存在這個瀏覽器）；null 是版面預設寬度。
   const [trayWidth, setTrayWidth] = useState<number | null>(() => parseTrayWidth(readPref(TRAY_WIDTH_PREF)));
   const [next, setNext] = useState<NextPicks | null>(null);
   const [message, setMessage] = useState("");
@@ -62,7 +62,7 @@ export function App({ local = true }: { local?: boolean }) {
 
   const { info, localizing, remember, fillMissingChinese, nameOf, labelOf } = useCandidateInfo(aiOff, setMessage);
   const { myTags, setMyTags, favoriteSet, setFavorite, markRecent } = useMyTags(attempt);
-  const search = useSearch({ groups, standalone: aiOff, settings, remember, fillMissingChinese, setMessage });
+  const search = useSearch({ groups, aiOff, settings, remember, fillMissingChinese, setMessage });
   const { results, visibleResults, resultCounts, activeFilter, activeResult, setResultFilter, clearQuery } = search;
   const { place, content, setContent, loadingPlace, editingFavorites, setEditingFavorites, openPlace } = usePlace({
     groups,
@@ -233,7 +233,7 @@ export function App({ local = true }: { local?: boolean }) {
           Danbooru <span>Tag Explorer</span>
         </h1>
         <SearchBox
-          standalone={aiOff}
+          aiOff={aiOff}
           query={search.query}
           onQuery={search.setQuery}
           mode={search.queryMode}

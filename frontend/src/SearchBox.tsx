@@ -1,6 +1,7 @@
 type Props = {
   /** 離線版沒有 AI，所以沒有「描述畫面」。 */
-  standalone: boolean;
+  /** 沒有 AI 可用：不顯示「描述畫面（AI）」。 */
+  aiOff: boolean;
   query: string;
   onQuery: (text: string) => void;
   mode: "search" | "describe";
@@ -17,7 +18,7 @@ type Props = {
 
 /** 頂端的搜尋框：找 Tag，或（有 AI 時）描述畫面。 */
 export function SearchBox({
-  standalone,
+  aiOff,
   query,
   onQuery,
   mode,
@@ -38,7 +39,7 @@ export function SearchBox({
         onSubmit();
       }}
     >
-      {!standalone && (
+      {!aiOff && (
         <div className="query-mode" role="radiogroup" aria-label="輸入方式">
           {(
             [

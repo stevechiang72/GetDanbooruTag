@@ -13,9 +13,9 @@ import secrets
 import socket
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, Literal
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -31,11 +31,14 @@ MAX_DEVICE_NAME = 40
 # A device's last-used time is written at most this often, so browsing does not write to the database.
 TOUCH_SECONDS = 60
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
-# Routes that never answer a paired device: only this machine configures the app.
-LOCAL_ONLY_PREFIXES = ("/api/credentials", "/api/backup")
-LOCAL_ONLY_WRITES = ("/api/settings", "/api/tag-database")
-# A device that has not paired yet may load the page and ask these two questions, nothing else.
+SAFE_METHODS = ("GET", "HEAD")
+# Open to a device that has not paired: the page and these two questions, nothing else.
 OPEN_PATHS = frozenset({"/api/lan/session", "/api/lan/pair"})
+# Never answered to a paired device: these configure the app, hold the keys or the user's data in bulk.
+LOCAL_ONLY_PREFIXES = ("/api/lan", "/api/credentials", "/api/backup")
+LOCAL_ONLY_WRITES = ("/api/settings", "/api/tag-database")
+
+Access = Literal["open", "paired", "local"]
 
 
 # True while a request from another machine is being answered. The routes then act like the offline
@@ -135,8 +138,11 @@ class LanAccess:
         if not self._devices.has_lan_device(hashed):
             return False
         now = self._clock()
-        if now - self._touched.get(hashed, 0.0) >= TOUCH_SECONDS:
-            self._touched[hashed] = now
+        with self._lock:
+            due = now - self._touched.get(hashed, 0.0) >= TOUCH_SECONDS
+            if due:
+                self._touched[hashed] = now
+        if due:
             self._devices.touch_lan_device(hashed, now)
         return True
 
@@ -164,12 +170,32 @@ def is_private_literal(host: str) -> bool:
         return False
 
 
-def is_local_only(method: str, path: str) -> bool:
-    if path.startswith("/api/lan") and path not in OPEN_PATHS:
-        return True
+def access_for(method: str, path: str) -> Access:
+    """What a request from another machine needs: nothing, a pairing, or to come from this machine."""
+    if method in SAFE_METHODS and (path == "/" or path.startswith("/assets/")):
+        return "open"
+    if path in OPEN_PATHS:
+        return "open"
     if path.startswith(LOCAL_ONLY_PREFIXES):
-        return True
-    return method not in ("GET", "HEAD") and path.startswith(LOCAL_ONLY_WRITES)
+        return "local"
+    if method not in SAFE_METHODS and path.startswith(LOCAL_ONLY_WRITES):
+        return "local"
+    return "paired"
+
+
+def client_is_local(client: Sequence[Any] | None) -> bool:
+    """The ASGI scope's client, (address, port): this machine?"""
+    return client is not None and len(client) > 0 and is_loopback(str(client[0]))
+
+
+def is_cross_origin(request: Request) -> bool:
+    """A write whose Origin is not the address it was sent to: a web page of another site (browsers always send Origin)."""
+    origin = request.headers.get("origin")
+    return (
+        request.method not in SAFE_METHODS
+        and bool(origin)
+        and (origin or "").split("://", 1)[-1] != request.headers.get("host")
+    )
 
 
 class LanGuard:
@@ -183,10 +209,9 @@ class LanGuard:
         if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
-        client = (scope.get("client") or ("", 0))[0]
         host = host_name(scope)
-        remote = not is_loopback(client)
-        denial = self.deny_remote(scope, host) if remote else self.deny_loopback(host)
+        remote = not client_is_local(scope.get("client"))
+        denial = self.deny_remote(scope, host) if remote else self.deny_loopback(scope, host)
         if denial is None:
             marker = remote_request.set(remote)
             try:
@@ -199,9 +224,14 @@ class LanGuard:
             await send({"type": "websocket.close", "code": 1008})
 
     @staticmethod
-    def deny_loopback(host: str) -> JSONResponse | None:
-        # Rejecting any other Host blocks DNS-rebinding from web pages (ADR 0002).
-        return None if host in LOOPBACK_HOSTS else JSONResponse({"detail": "Invalid host header"}, status_code=400)
+    def deny_loopback(scope: Scope, host: str) -> JSONResponse | None:
+        # Rejecting any other Host blocks DNS-rebinding from web pages (ADR 0002); a write from another
+        # site's page is refused too, so it cannot, say, replace the pending pairing code.
+        if host not in LOOPBACK_HOSTS:
+            return JSONResponse({"detail": "Invalid host header"}, status_code=400)
+        if scope["type"] == "http" and is_cross_origin(Request(scope)):
+            return JSONResponse({"detail": "來源不符。"}, status_code=403)
+        return None
 
     def deny_remote(self, scope: Scope, host: str) -> JSONResponse | None:
         if self.lan is None or not self.lan.enabled():
@@ -209,15 +239,13 @@ class LanGuard:
         if not is_private_literal(host):
             return JSONResponse({"detail": "請用 IP 位址連線。"}, status_code=400)
         request = Request(scope)
-        path, method = request.url.path, request.method
-        is_page = method in ("GET", "HEAD") and (path == "/" or path.startswith("/assets/"))
-        if is_page or path in OPEN_PATHS:
+        access = access_for(request.method, request.url.path)
+        if access == "open":
             return None
         if not self.lan.is_paired(request_token(request)):
             return JSONResponse({"detail": "此裝置尚未配對。"}, status_code=401)
-        if is_local_only(method, path):
+        if access == "local":
             return JSONResponse({"detail": "這項設定只能在執行程式的電腦上操作。"}, status_code=403)
-        origin = request.headers.get("origin")
-        if method not in ("GET", "HEAD") and origin and origin.split("://", 1)[-1] != request.headers.get("host"):
+        if is_cross_origin(request):
             return JSONResponse({"detail": "來源不符。"}, status_code=403)
         return None

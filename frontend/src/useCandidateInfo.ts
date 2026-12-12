@@ -9,7 +9,7 @@ const LOCALIZATION_CHUNK = 20;
  * 畫面上看過的 Tag 資料（中文名稱、分類）和補中文的排隊：
  * 沒有中文的 Tag 另外補上，一次一批，依序送出；離線版沒有 AI，不補。
  */
-export function useCandidateInfo(standalone: boolean, setMessage: (text: string) => void) {
+export function useCandidateInfo(aiOff: boolean, setMessage: (text: string) => void) {
   const [info, setInfo] = useState<Record<string, Candidate>>({});
   const [localizing, setLocalizing] = useState(0);
   const [enqueueLocalization] = useState(createSerialQueue);
@@ -29,7 +29,7 @@ export function useCandidateInfo(standalone: boolean, setMessage: (text: string)
     isCurrent: () => boolean,
     apply: (localized: LocalizationsPayload["localizations"]) => void,
   ) {
-    if (standalone) return;
+    if (aiOff) return;
     for (const batch of chunks([...new Set(pending)], LOCALIZATION_CHUNK)) {
       setLocalizing(count => count + 1);
       try {

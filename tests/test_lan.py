@@ -252,3 +252,28 @@ def test_sqlite_keeps_the_last_use_and_upgrades_an_older_table(tmp_path):
         connection.execute("ALTER TABLE lan_devices DROP COLUMN last_seen")
         connection.execute("PRAGMA user_version = 11")
     assert SqliteStore(path).list_lan_devices()[0]["last_seen"] is None
+
+
+def test_a_write_from_another_sites_page_is_refused_even_on_this_machine(tmp_path):
+    _, local, _ = build(tmp_path)
+    local.put("/api/lan", json={"enabled": True})
+    other_site = {"Origin": "http://evil.example"}
+    assert local.post("/api/lan/pairing", headers=other_site).status_code == 403
+    assert local.post("/api/lan/pairing", headers={"Origin": "http://127.0.0.1:8766"}).status_code == 200
+    # The dev server's page (Vite proxy) sends its own address as both Origin and Host.
+    dev = TestClient(local.app, base_url="http://localhost:5173", client=("127.0.0.1", 5000))
+    assert dev.post("/api/lan/pairing", headers={"Origin": "http://localhost:5173"}).status_code == 200
+    assert local.get("/api/lan", headers=other_site).status_code == 200
+
+
+def test_what_each_kind_of_request_needs():
+    from backend.app.lan import access_for
+
+    assert access_for("GET", "/") == access_for("GET", "/assets/x.js") == "open"
+    assert access_for("POST", "/api/lan/pair") == access_for("GET", "/api/lan/session") == "open"
+    assert access_for("POST", "/assets/x.js") == "paired"
+    assert access_for("GET", "/api/lan") == access_for("PUT", "/api/lan") == "local"
+    assert access_for("GET", "/api/backup") == access_for("PUT", "/api/credentials/gemini") == "local"
+    assert access_for("GET", "/api/settings") == access_for("GET", "/api/tag-database") == "paired"
+    assert access_for("PUT", "/api/settings") == access_for("POST", "/api/tag-database/sync") == "local"
+    assert access_for("POST", "/api/tag-list/items") == "paired"

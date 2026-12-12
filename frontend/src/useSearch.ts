@@ -10,7 +10,8 @@ const SUGGEST_DELAY = 180;
 
 type Options = {
   groups: TagGroup[];
-  standalone: boolean;
+  /** 沒有 AI 可用（離線版，或從區域網路連進來的裝置）。 */
+  aiOff: boolean;
   settings: Settings | null;
   remember: (items: Candidate[]) => void;
   fillMissingChinese: (
@@ -22,7 +23,7 @@ type Options = {
 };
 
 /** 搜尋框：邊打邊找、完整搜尋、描述畫面，以及搜尋框的鍵盤操作。新的請求一律取代前一個。 */
-export function useSearch({ groups, standalone, settings, remember, fillMissingChinese, setMessage }: Options) {
+export function useSearch({ groups, aiOff, settings, remember, fillMissingChinese, setMessage }: Options) {
   const [query, setQuery] = useState("");
   const [queryMode, setQueryMode] = useState<"search" | "describe">("search");
   const [results, setResults] = useState<Results | null>(null);
@@ -126,7 +127,7 @@ export function useSearch({ groups, standalone, settings, remember, fillMissingC
       showResults("search", text, data, isCurrent);
       if (!data.candidates.length) {
         setMessage(
-          standalone
+          aiOff
             ? `找不到「${text}」；可以換個說法，或從左側分類找。`
             : `找不到「${text}」；可以換個說法，或確認 AI 設定後再搜尋。`,
         );

@@ -79,9 +79,16 @@ def register(
 ) -> None:
     """allow_ai is False in the standalone edition (ADR 0015): no AI fallback, scene description or translation."""
 
-    def ai_on() -> bool:
+    def ai_refusal() -> str | None:
+        """Why the AI is not available for this request, or None when it is."""
+        if not allow_ai:
+            return NO_AI_DETAIL
         # Also off for a device on the local network, so it cannot spend the user's AI quota (ADR 0024).
-        return allow_ai and not remote_request.get()
+        return NO_REMOTE_AI_DETAIL if remote_request.get() else None
+
+    def ai_on() -> bool:
+        return ai_refusal() is None
+
     def attach_cached_chinese(
         candidates: list[dict[str, Any]],
     ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -164,8 +171,9 @@ def register(
     @app.post("/api/describe", response_model=SearchResponse)
     def describe_scene(request: DescribeRequest) -> SearchResponse:
         """AI Inference for a whole scene description; only tags that exist on Danbooru are returned."""
-        if not ai_on():
-            raise HTTPException(status_code=409, detail=NO_AI_DETAIL if not allow_ai else NO_REMOTE_AI_DETAIL)
+        refusal = ai_refusal()
+        if refusal:
+            raise HTTPException(status_code=409, detail=refusal)
         inferred = ask_ai(lambda: ai_provider.infer_scene_tags(request.text), "scene description")
         with danbooru_required():
             verified = verify_inferred(inferred)

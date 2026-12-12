@@ -10,7 +10,7 @@ import os
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from ..lan import COOKIE_NAME, LanAccess, is_loopback, lan_addresses, request_token
+from ..lan import COOKIE_NAME, LanAccess, client_is_local, lan_addresses, request_token
 
 LISTENING_ENV = "DANBOORU_LAN_LISTENING"
 
@@ -30,7 +30,7 @@ def register(app: FastAPI, *, lan: LanAccess) -> None:
     @app.get("/api/lan/session")
     def session(request: Request) -> dict[str, bool]:
         """Whether this request comes from the machine running the app, and whether it may use the API."""
-        local = request.client is not None and is_loopback(request.client.host)
+        local = client_is_local(request.scope.get("client"))
         return {"local": local, "paired": local or lan.is_paired(request_token(request))}
 
     @app.post("/api/lan/pair")
