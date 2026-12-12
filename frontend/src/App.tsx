@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createSerialQueue, isAbort, readPref, replaceAbort, request, writePref } from "./api";
 import { BrowserNav, type Place } from "./BrowserNav";
-import { canCollapse, previewTags } from "./sectionPreview";
+import { INDEX_FROM_SECTIONS, canCollapse, previewTags } from "./sectionPreview";
 import { SettingsModal } from "./SettingsModal";
 import { ChipGrid } from "./TagChip";
 import { TagListPanel } from "./TagListPanel";
@@ -791,6 +791,8 @@ export function App() {
   const organizing = !results && place?.kind === "favorites" && editingFavorites;
   // 只有 Danbooru 的 Tag 群組頁會很長；常用、最近、收藏與搜尋結果都全列。
   const previewing = !results && place?.kind === "page";
+  // 段落很多的頁面（常常一段只有一兩個 Tag）：每段排成一列，左邊段落名稱、右邊 Tag，頁首可以直接跳段。
+  const manySections = previewing && content.length >= INDEX_FROM_SECTIONS;
 
   return (
     <div className="app">
@@ -997,8 +999,31 @@ export function App() {
                 : "還沒有收藏。把滑鼠移到任何 Tag 上，按角落的 ☆ 就能收藏；之後在這裡點一下就能加入。"}
             </p>
           ) : (
-            content.map((section, index) => (
-              <section className="chip-section" key={`${section.title}-${index}`}>
+            <div className={manySections ? "page-sections many" : "page-sections"}>
+            {manySections && (
+              <label className="section-jump">
+                跳到段落
+                <select
+                  value=""
+                  onChange={event => {
+                    document.getElementById(event.target.value)?.scrollIntoView({ block: "start" });
+                  }}
+                >
+                  <option value="" disabled>
+                    {content.length} 段，選一段直接跳過去
+                  </option>
+                  {content.map((section, index) =>
+                    section.title ? (
+                      <option key={`${section.title}-${index}`} value={`page-section-${index}`}>
+                        {section.title}（{section.candidates.length}）
+                      </option>
+                    ) : null,
+                  )}
+                </select>
+              </label>
+            )}
+            {content.map((section, index) => (
+              <section className="chip-section" id={`page-section-${index}`} key={`${section.title}-${index}`}>
                 {section.title && <h3>{section.title}</h3>}
                 {organizing ? (
                   <ChipGrid
@@ -1026,10 +1051,12 @@ export function App() {
                       />
                     )}
                     picked={tag => stateOf(tag) !== null}
+                    sections={content.length}
                   />
                 )}
               </section>
-            ))
+            ))}
+            </div>
           )}
           {next && (
             <section className="next-picks" aria-label="接著可以選">
@@ -1158,13 +1185,15 @@ type PreviewedSectionProps = {
   previewing: boolean;
   render: (items: Candidate[]) => React.ReactNode;
   picked: (tag: string) => boolean;
+  /** 這頁有幾段：段落越多，每段一開始列得越少。 */
+  sections: number;
 };
 
 /** 一段 Tag：太多時先列最常用的，後面接「顯示全部」；展開後可以再收起。 */
-function PreviewedSection({ items, sectionKey, expanded, onExpanded, previewing, render, picked }: PreviewedSectionProps) {
-  if (!previewing || sectionKey === null || !canCollapse(items.length)) return <>{render(items)}</>;
+function PreviewedSection({ items, sectionKey, expanded, onExpanded, previewing, render, picked, sections }: PreviewedSectionProps) {
+  if (!previewing || sectionKey === null || !canCollapse(items.length, sections)) return <>{render(items)}</>;
   const open = expanded.has(sectionKey);
-  const { shown, hidden } = previewTags(items, picked, open);
+  const { shown, hidden } = previewTags(items, picked, open, sections);
   const toggle = () => {
     const next = new Set(expanded);
     if (open) next.delete(sectionKey);

@@ -223,6 +223,26 @@ input, select {
 .chip-section { margin: 1rem 0 1.6rem; }
 .chip-section h3 { margin: 0 0 .55rem; font-size: .95rem; color: #c9d2e2; }
 .chip-section .show-all { margin-block-start: .55rem; font-size: .85rem; }
+/* 段落很多的頁面：每段一列，左邊段落名稱、右邊 Tag；頁首有「跳到段落」。 */
+.section-jump { display: inline-flex; align-items: center; gap: .5rem; margin: .1rem 0 .8rem; font-size: .85rem; color: var(--muted); }
+.section-jump select { max-inline-size: 22rem; }
+.page-sections.many .chip-section {
+  display: grid;
+  grid-template-columns: minmax(7rem, 11rem) minmax(0, 1fr);
+  column-gap: 1rem;
+  align-items: start;
+  margin: 0;
+  padding-block: .6rem;
+  border-block-start: 1px solid #232b3a;
+}
+.page-sections.many .chip-section h3 { grid-column: 1; margin: .35rem 0 0; font-size: .85rem; overflow-wrap: anywhere; }
+.page-sections.many .chip-section > :not(h3) { grid-column: 2; }
+.page-sections.many .chip-section .show-all { justify-self: start; }
+@media (max-width: 900px) {
+  .page-sections.many .chip-section { grid-template-columns: minmax(0, 1fr); }
+  .page-sections.many .chip-section > :not(h3) { grid-column: 1; }
+}
+.chip-section { scroll-margin-block-start: 1rem; }
 .empty { color: var(--muted); }
 .chips { display: flex; flex-wrap: wrap; gap: .45rem; }
 .chip {
