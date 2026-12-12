@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from backend.app.errors import DanbooruUnavailable
 from backend.app.main import create_app
 from backend.app.tag_examples import SAVED_FOR, TagExamples, searchable, thumbnail_urls
-from tests.fakes import EmptyGateway, NoopAiProvider
+from tests.fakes import EmptyGateway, NoopAiProvider, SavedExampleLists
 
 
 def post(post_id, rating="g", host="cdn.donmai.us", **extra):
@@ -142,21 +142,8 @@ def test_a_big_tag_still_steps_down_when_danbooru_gives_up_and_a_broken_size_loo
     assert unknown.searches == ["smile rating:g order:score"]
 
 
-class SavedLists:
-    def __init__(self):
-        self.rows: dict[str, tuple[list[str], float]] = {}
-
-    def saved_example_urls(self, tag, newer_than):
-        urls, saved_at = self.rows.get(tag, (None, 0.0))
-        return urls if saved_at >= newer_than else None
-
-    def save_example_urls(self, tag, urls, saved_at, older_than):
-        self.rows = {key: row for key, row in self.rows.items() if row[1] >= older_than}
-        self.rows[tag] = (list(urls), saved_at)
-
-
 def test_lists_are_saved_so_a_restart_needs_no_new_search_for_a_week():
-    saved, now = SavedLists(), [1_000_000.0]
+    saved, now = SavedExampleLists(), [1_000_000.0]
     first = Danbooru([post(1), post(2)])
     assert examples(first, saved=saved, wall_clock=lambda: now[0]).count("twin_braids") == 2
 
@@ -172,7 +159,7 @@ def test_lists_are_saved_so_a_restart_needs_no_new_search_for_a_week():
 
 
 def test_failed_searches_are_not_saved_and_a_broken_database_only_means_searching():
-    saved = SavedLists()
+    saved = SavedExampleLists()
     try:
         examples(Danbooru([], fail=True), saved=saved).count("twin_braids")
     except DanbooruUnavailable:
@@ -187,6 +174,32 @@ def test_failed_searches_are_not_saved_and_a_broken_database_only_means_searchin
             raise RuntimeError("locked")
 
     assert examples(Danbooru([post(1)]), saved=Broken()).count("twin_braids") == 1
+
+
+def test_a_list_cut_short_by_a_danbooru_error_is_shown_once_but_never_kept():
+    class DownAfterFirst(Danbooru):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/posts.json" and "age:" not in request.url.params["tags"]:
+                self.searches.append(request.url.params["tags"])
+                raise httpx.ConnectError("down")
+            return super().__call__(request)
+
+    saved = SavedExampleLists()
+    danbooru = DownAfterFirst([post(1)])  # the past month finds one; the newest, to fill in, fails
+    found = examples(danbooru, saved=saved, post_count={"old_tag": 60_000}.get)
+    assert found.count("old_tag") == 1
+    assert saved.rows == {}
+    assert found.count("old_tag") == 1
+    assert len(danbooru.searches) == 4  # searched again: nothing was kept, in memory either
+
+
+def test_the_post_count_comes_from_the_tag_database(tmp_path):
+    from backend.app.sqlite_store import SqliteStore
+
+    store = SqliteStore(tmp_path / "db.sqlite3")
+    store.save_catalog_tags([{"name": "smile", "category": 0, "post_count": 4_362_431}], 1)
+    assert store.catalog_post_count("smile") == 4_362_431
+    assert store.catalog_post_count("some_artist") is None
 
 
 def test_a_picture_asked_for_while_it_downloads_is_downloaded_once():

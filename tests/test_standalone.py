@@ -255,6 +255,7 @@ def test_the_seed_report_says_how_old_and_how_big_the_tag_data_is(source, tmp_pa
         "date": "2026-12-10",
         "age_days": 2,
         "stale": False,
+        "max_age_days": 7,
         "tags": counts["tags"],
         "localizations": counts["localizations"],
     }

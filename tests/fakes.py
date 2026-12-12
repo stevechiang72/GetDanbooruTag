@@ -59,3 +59,18 @@ class NoopAiProvider:
 
     def forget_localization_misses(self, tags: list[str]):
         return None
+
+
+class SavedExampleLists:
+    """An ExampleListStore in memory: each tag's thumbnail URLs with when they were saved."""
+
+    def __init__(self):
+        self.rows: dict[str, tuple[list[str], float]] = {}
+
+    def saved_example_urls(self, tag: str, newer_than: float):
+        urls, saved_at = self.rows.get(tag, (None, 0.0))
+        return urls if saved_at >= newer_than else None
+
+    def save_example_urls(self, tag: str, urls: list[str], saved_at: float, older_than: float):
+        self.rows = {key: row for key, row in self.rows.items() if row[1] >= older_than}
+        self.rows[tag] = (list(urls), saved_at)

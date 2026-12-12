@@ -241,6 +241,12 @@ class CatalogStoreMixin:
             **{f"category_{k}": v for k, v in counts.items()},
         }
 
+    def catalog_post_count(self, tag: str) -> int | None:
+        """A tag's post count in the snapshot, or None when it is not there (it picks the example search, ADR 0022)."""
+        with self._connect() as connection:
+            row = connection.execute("SELECT post_count FROM tag_catalog WHERE name = ?", (tag,)).fetchone()
+        return int(row["post_count"]) if row else None
+
     def lookup_catalog(self, names: list[str]) -> list[dict[str, Any]]:
         unique = list(dict.fromkeys(name for name in names if name))
         found: dict[str, dict[str, Any]] = {}

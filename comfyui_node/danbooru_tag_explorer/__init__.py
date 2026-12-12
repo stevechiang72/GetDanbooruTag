@@ -1,5 +1,6 @@
 """ComfyUI custom nodes: pull Tag lists from Danbooru Tag Explorer as positive/negative prompts."""
 
+import inspect
 import os
 
 from .client import DEFAULT_BASE_URL, fetch_choices, fetch_prompts
@@ -10,8 +11,9 @@ CHOICES_URL = os.environ.get("DANBOORU_TAG_EXPLORER_URL", DEFAULT_BASE_URL)
 ACTIVE_LIST = "（作用中清單）"
 NO_PRESET = "（預設選項）"
 NO_LIST = "（不使用）"
-# Two more lists can be merged after the first; VALIDATE_INPUTS names each of them.
-EXTRA_LISTS = 2
+# The dropdowns for more lists merged after the first. VALIDATE_INPUTS must name each of them (ComfyUI
+# reads its argument names), and the module checks that it does, so the two cannot drift apart.
+EXTRA_LIST_INPUTS = ("tag_list_2", "tag_list_3")
 
 
 class DanbooruTagListPrompt:
@@ -65,8 +67,8 @@ class DanbooruTagListPicker:
     def INPUT_TYPES(cls):
         lists, presets = current_choices()
         extra = {
-            f"tag_list_{number}": ([NO_LIST, *lists], {"default": NO_LIST, "tooltip": "再合併一份清單（依序接在後面）。"})
-            for number in range(2, EXTRA_LISTS + 2)
+            name: ([NO_LIST, *lists], {"default": NO_LIST, "tooltip": "再合併一份清單（依序接在後面）。"})
+            for name in EXTRA_LIST_INPUTS
         }
         return {
             "required": {
@@ -92,12 +94,17 @@ class DanbooruTagListPicker:
         return float("NaN")
 
     def fetch(self, tag_list, preset, base_url, **extra):
-        chosen = [tag_list] + [extra[f"tag_list_{number}"] for number in range(2, EXTRA_LISTS + 2) if f"tag_list_{number}" in extra]
+        chosen = [tag_list] + [extra[name] for name in EXTRA_LIST_INPUTS if name in extra]
         names = [name for name in chosen if name not in (ACTIVE_LIST, NO_LIST)]
         if tag_list == ACTIVE_LIST and names:
             raise RuntimeError("要合併多份清單時，第一份請選一個清單名稱，不要選「作用中清單」。")
         return fetch_prompts(base_url, "" if preset == NO_PRESET else preset, names)
 
+
+# Fail at load, in ComfyUI's console, rather than skip a dropdown's check without a word.
+assert inspect.signature(DanbooruTagListPicker.VALIDATE_INPUTS).parameters.keys() >= {"tag_list", "preset", *EXTRA_LIST_INPUTS}, (
+    "VALIDATE_INPUTS must name every dropdown"
+)
 
 NODE_CLASS_MAPPINGS = {
     "DanbooruTagListPrompt": DanbooruTagListPrompt,

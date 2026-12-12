@@ -2,7 +2,8 @@
 rem Build the standalone (offline) edition: dist-standalone\DanbooruTagExplorer\DanbooruTagExplorer.exe and a zip.
 rem Paths given to PyInstaller are absolute because it resolves them from the spec folder.
 rem The seed is made from your own local Tag Database without any lists, settings or keys (ADR 0015).
-rem It stops when that Tag data is older than 7 days; build_standalone.cmd --allow-old-data builds anyway.
+rem It stops when that Tag data is older than the full app's automatic update (TAG_DATABASE_MAX_AGE);
+rem build_standalone.cmd --allow-old-data builds anyway.
 setlocal
 cd /d "%~dp0"
 if not exist ".venv\Scripts\python.exe" (

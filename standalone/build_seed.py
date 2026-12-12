@@ -43,7 +43,7 @@ def main() -> None:
     print(f"Tag 資料日期：{report['date']}（{report['age_days']} 天前）。")
     if report["stale"] and not allow_old:
         sys.exit(
-            f"Tag 資料已經 {report['age_days']} 天了，超過完整版自動更新的 7 天。"
+            f"Tag 資料已經 {report['age_days']} 天了，超過完整版自動更新的 {report['max_age_days']} 天。"
             "請先開啟 start.cmd，在設定的 Tag 資料庫按「立即更新」並等它完成；"
             "確定要用舊資料打包，請改用 build_standalone.cmd --allow-old-data。"
         )

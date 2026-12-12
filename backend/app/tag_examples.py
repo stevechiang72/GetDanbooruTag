@@ -9,6 +9,7 @@ cached. As soon as a list is known its thumbnails are fetched together, before t
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections.abc import Callable
@@ -23,6 +24,8 @@ from .cache import TtlCache
 from .errors import DanbooruUnavailable
 from .protocols import ExampleListStore
 
+logger = logging.getLogger(__name__)
+
 EXAMPLE_COUNT = 3
 # Larger thumbnails look sharp in the popover; the smaller one is the fallback.
 VARIANTS = ("360x360", "180x180")
@@ -33,12 +36,12 @@ ALL_TIME = "rating:g order:score"
 PAST_MONTH = "rating:g order:score age:<1month"
 PAST_WEEK = "rating:g order:score age:<1w"
 NEWEST = "rating:g"
+# Saved lists: posts are rarely removed, and an old list only costs a missing picture.
+SAVED_FOR = 7 * 24 * 3600
 # Sorting a big tag by score is slow on Danbooru: measured 2026-12, about 0.5 s under 50,000 posts,
 # 1.5-2.5 s above it, and a 500 after about 4 s from about 1,000,000 posts (smile, 1girl). Limiting
 # the sort to recent posts keeps it near 0.5-1 s, so a tag's size (from the local Tag Database)
 # picks where to start. Each search after the first is lighter, for when Danbooru still gives up.
-# Saved lists: posts are rarely removed, and an old list only costs a missing picture.
-SAVED_FOR = 7 * 24 * 3600
 MID_TAG_POSTS = 50_000
 HUGE_TAG_POSTS = 1_000_000
 
@@ -87,7 +90,7 @@ class TagExamples:
         wall_clock: Callable[[], float] = time.time,
         run_later: Callable[[Callable[[], None]], object] | None = None,
     ) -> None:
-        self._post_count = post_count
+        self._post_count_of = post_count
         self._saved = saved
         self._wall_clock = wall_clock
         self._run_later = run_later or ThreadPoolExecutor(3, thread_name_prefix="tag-examples").submit
@@ -118,8 +121,10 @@ class TagExamples:
                 hit, value = self._lists.get(tag)
                 if hit:
                     return list(value)
-                urls = self._load(tag)
-                self._lists.set(tag, urls)
+                urls, complete = self._load(tag)
+                # A list cut short by a Danbooru error is used this once, never kept: a failure is not cached.
+                if complete:
+                    self._lists.set(tag, urls)
                 for url in urls:
                     self._run_later(partial(self._prefetch, url))
                 return list(urls)
@@ -128,35 +133,39 @@ class TagExamples:
                 if not lock.locked():
                     self._tag_locks.pop(tag, None)
 
-    def _load(self, tag: str) -> list[str]:
+    def _load(self, tag: str) -> tuple[list[str], bool]:
+        """The tag's thumbnail URLs, and whether the search finished (only then are they worth keeping)."""
         now = self._wall_clock()
         if self._saved is not None:
             try:
                 saved = self._saved.saved_example_urls(tag, now - SAVED_FOR)
-            except Exception:
-                saved = None  # a busy database only means searching again
+            except Exception as error:
+                # A busy database only means searching again.
+                logger.warning("Reading saved example lists failed: %s", type(error).__name__)
+                saved = None
             if saved is not None:
-                return saved
+                return saved, True
         with self._searching:
-            urls = self._search(tag)
-        if self._saved is not None:
+            urls, complete = self._search(tag)
+        if self._saved is not None and complete:
             try:
                 self._saved.save_example_urls(tag, urls, now, now - SAVED_FOR)
-            except Exception:
-                pass
-        return urls
+            except Exception as error:
+                logger.warning("Saving example lists failed: %s", type(error).__name__)
+        return urls, complete
 
-    def _size(self, tag: str) -> int | None:
+    def _post_count(self, tag: str) -> int | None:
         try:
-            return self._post_count(tag)
+            return self._post_count_of(tag)
         except Exception:
             # The size only picks the first search; without it the slower full chain still works.
             return None
 
-    def _search(self, tag: str) -> list[str]:
+    def _search(self, tag: str) -> tuple[list[str], bool]:
+        """The best URLs found, and False when a Danbooru error cut the searches short after some were found."""
         failure = "HTTPStatusError"
-        best: list[str] | None = None
-        for search in searches_for(self._size(tag)):
+        most_found: list[str] | None = None
+        for search in searches_for(self._post_count(tag)):
             try:
                 response = self._client.get(
                     f"{self.base_url}/posts.json",
@@ -171,16 +180,17 @@ class TagExamples:
                 failure = type(error).__name__
                 continue
             except (httpx.HTTPError, ValueError) as error:
-                if best is not None:
-                    return best
+                if most_found is not None:
+                    return most_found, False
                 raise DanbooruUnavailable(type(error).__name__) from None
-            if best is None or len(urls) > len(best):
-                best = urls
+            if most_found is None or len(urls) > len(most_found):
+                most_found = urls
             # A tag quiet lately may have too few recent posts: then the newest ones fill in.
             if len(urls) == EXAMPLE_COUNT or "age:" not in search:
-                return best
-        if best is not None:
-            return best
+                return most_found, True
+        if most_found is not None:
+            # The lighter searches that would have filled in all failed.
+            return most_found, False
         raise DanbooruUnavailable(failure)
 
     def count(self, tag: str) -> int:
@@ -205,6 +215,10 @@ class TagExamples:
         if hit:
             return value
         with self._locks_guard:
+            # Checked again here: a download may have finished since the look above.
+            hit, value = self._images.get(url)
+            if hit:
+                return value
             loading = self._loading.get(url)
             if loading is None:
                 future: Future[tuple[bytes, str]] = Future()
@@ -214,13 +228,15 @@ class TagExamples:
         try:
             value = self._download(url)
         except BaseException as error:
+            with self._locks_guard:
+                self._loading.pop(url, None)
             # Whoever waits on this download gets the same error, never a wait without end.
             future.set_exception(error)
             raise
-        finally:
-            with self._locks_guard:
-                self._loading.pop(url, None)
+        # Cached before the download stops counting as running, so nobody starts it again in between.
         self._images.set(url, value)
+        with self._locks_guard:
+            self._loading.pop(url, None)
         future.set_result(value)
         return value
 

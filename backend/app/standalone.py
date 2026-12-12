@@ -159,6 +159,7 @@ def seed_report(seed: Path, now: float | None = None) -> dict[str, Any]:
         "age_days": int(age // 86400),
         # Older than the full edition's own automatic update: the full app has newer data waiting.
         "stale": age > TAG_DATABASE_MAX_AGE,
+        "max_age_days": TAG_DATABASE_MAX_AGE // 86400,
         "tags": tags,
         "localizations": localizations,
     }
