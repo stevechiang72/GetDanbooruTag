@@ -7,7 +7,7 @@
 - `backend/app/prompt_text.py`, `prompt_rules.py`, `png_prompt.py` and `backup.py` are pure helpers (Prompt String rendering, conflict hints, PNG prompt parsing, backup merge planning).
 - `comfyui_node/` is a standard-library-only ComfyUI custom node; see its README and ADR 0008.
 - `backend/app/standalone.py`, `standalone/` and `build_standalone.cmd` make the offline standalone Windows edition (ADR 0015): no network, no AI, no keys, a fixed Tag Database seeded from the developer's own by allowlist.
-- `frontend/src/` holds the React/TypeScript UI; `App.tsx` contains the search workflow, `CandidateList.tsx` the candidate cards, `SettingsModal.tsx` settings and backup, `TagListPanel.tsx` the Tag list sidebar, `api.ts` the fetch helper, and `styles.css` the shared styling. Vite emits deployable files to `frontend/dist/`.
+- `frontend/src/` holds the React/TypeScript UI; `App.tsx` wires the page together from the `use*.ts` hooks (search, place, active list, my tags), `CandidateList.tsx` the candidate cards, `SettingsModal.tsx` settings and backup, `TagListPanel.tsx` the Tag list sidebar, `api.ts` the fetch helper, and `styles.css` the shared styling. Vite emits deployable files to `frontend/dist/`.
 - `tests/` contains pytest API and persistence tests named by feature, such as `test_search_api.py`.
 - `docs/adr/` records architectural decisions. Update or add a numbered ADR when changing a documented product or technology choice.
 
