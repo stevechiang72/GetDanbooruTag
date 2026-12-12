@@ -87,6 +87,54 @@ def test_a_search_too_heavy_for_danbooru_falls_back_to_lighter_ones():
         raise AssertionError("expected DanbooruUnavailable")
 
 
+def sized(handler, sizes) -> TagExamples:
+    return TagExamples(httpx.Client(transport=httpx.MockTransport(handler)), post_count=sizes.get)
+
+
+def test_a_tags_size_picks_the_first_search_so_big_tags_skip_the_slow_sort():
+    sizes = {"food_on_face": 29_994, "head_tilt": 178_593, "smile": 4_362_431}
+    for tag, first in [
+        ("food_on_face", "food_on_face rating:g order:score"),
+        ("head_tilt", "head_tilt rating:g order:score age:<1month"),
+        ("smile", "smile rating:g order:score age:<1w"),
+        ("some_artist", "some_artist rating:g order:score"),  # not in the Tag Database
+    ]:
+        danbooru = Danbooru([post(1), post(2), post(3)])
+        assert sized(danbooru, sizes).count(tag) == 3
+        assert danbooru.searches == [first]
+
+
+def test_too_few_recent_pictures_are_filled_in_by_the_newest():
+    class QuietLately(Danbooru):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            if "age:" in request.url.params.get("tags", ""):
+                self.searches.append(request.url.params["tags"])
+                return httpx.Response(200, json=[post(9)])
+            return super().__call__(request)
+
+    danbooru = QuietLately([post(1), post(2), post(3)])
+    assert sized(danbooru, {"old_tag": 60_000}).count("old_tag") == 3
+    assert danbooru.searches == ["old_tag rating:g order:score age:<1month", "old_tag rating:g"]
+
+    # A small tag's all-time result is final, however short: newer searches would only find fewer.
+    small = Danbooru([post(1)])
+    assert sized(small, {"tiny": 40}).count("tiny") == 1
+    assert small.searches == ["tiny rating:g order:score"]
+
+
+def test_a_big_tag_still_steps_down_when_danbooru_gives_up_and_a_broken_size_lookup_is_ignored():
+    danbooru = Danbooru([post(1)], too_heavy=1)
+    assert sized(danbooru, {"smile": 4_362_431}).count("smile") == 1
+    assert danbooru.searches == ["smile rating:g order:score age:<1w", "smile rating:g"]
+
+    def broken(tag: str) -> int | None:
+        raise RuntimeError("database locked")
+
+    unknown = Danbooru([post(1)])
+    assert TagExamples(httpx.Client(transport=httpx.MockTransport(unknown)), post_count=broken).count("smile") == 1
+    assert unknown.searches == ["smile rating:g order:score"]
+
+
 def test_failures_and_unexpected_files_are_errors_not_pictures():
     for handler in (Danbooru([], fail=True), Danbooru([post(1)], image_type="text/html")):
         found = examples(handler)

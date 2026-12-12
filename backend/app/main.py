@@ -123,6 +123,11 @@ def create_default_app() -> FastAPI:
     )
     from .tag_examples import TagExamples
 
+    def catalog_post_count(store: SqliteStore, tag: str) -> int | None:
+        # The local Tag Database's count picks how example pictures are searched (ADR 0022).
+        found = store.lookup_catalog([tag])
+        return int(found[0]["post_count"]) if found else None
+
     store = SqliteStore()
     credentials = WindowsCredentialStore()
     ai = CachingAiProvider(ConfiguredAiProvider(store, credentials), store)
@@ -145,7 +150,7 @@ def create_default_app() -> FastAPI:
         preset_store=store,
         backup_store=store,
         personal_tag_store=store,
-        example_images=TagExamples(),
+        example_images=TagExamples(post_count=lambda tag: catalog_post_count(store, tag)),
     )
 
     @asynccontextmanager
