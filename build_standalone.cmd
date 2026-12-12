@@ -4,6 +4,7 @@ rem Paths given to PyInstaller are absolute because it resolves them from the sp
 rem The seed is made from your own local Tag Database without any lists, settings or keys (ADR 0015).
 rem It stops when that Tag data is older than the full app's automatic update (TAG_DATABASE_MAX_AGE);
 rem build_standalone.cmd --allow-old-data builds anyway.
+rem The bundle leaves out tkinter (Tcl/Tk) and the mypy checker: nothing here imports them, and they were about 12 MB.
 setlocal
 cd /d "%~dp0"
 if not exist ".venv\Scripts\python.exe" (
@@ -21,6 +22,7 @@ cd ..
   --paths "%CD%" ^
   --collect-submodules uvicorn ^
   --collect-all opencc ^
+  --exclude-module tkinter --exclude-module mypy --exclude-module mypy_extensions --exclude-module ast_serialize ^
   --add-data "%CD%\frontend\dist;frontend_dist" ^
   --add-data "%CD%\build\standalone\seed;seed" ^
   --workpath build\pyinstaller --specpath build\pyinstaller ^
