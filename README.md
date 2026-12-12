@@ -74,7 +74,7 @@ cd GetDanbooruTag
 
 ## ComfyUI 節點
 
-`comfyui_node/danbooru_tag_explorer` 是一個 ComfyUI 自訂節點，執行工作流程時會直接讀取目前的清單，輸出正向與負面 Prompt，不必複製貼上。安裝方式見 [它的說明](comfyui_node/README.md)。
+`comfyui_node/danbooru_tag_explorer` 是一個 ComfyUI 自訂節點，執行工作流程時會直接讀取目前的清單，輸出正向與負面 Prompt，不必複製貼上。清單和 Prompt 預設都是從下拉選單直接選。安裝方式見 [它的說明](comfyui_node/README.md)。
 
 ## 開發
 

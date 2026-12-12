@@ -5,18 +5,26 @@
 ## 安裝
 
 1. 把整個 `danbooru_tag_explorer` 資料夾複製（或建立符號連結）到 `ComfyUI/custom_nodes/`。
-2. 重新啟動 ComfyUI。節點在 **Danbooru Tag Explorer → Danbooru Tag List**。
-3. 使用前先執行本專案的 `start.cmd`，讓 `http://127.0.0.1:8766` 在執行中。
+2. 先執行本專案的 `start.cmd`，讓 `http://127.0.0.1:8766` 在執行中，再重新啟動 ComfyUI。節點在 **Danbooru Tag Explorer → Danbooru Tag List**。
 
 節點只用 Python 標準函式庫，不需要安裝額外套件。
 
 ## 輸入與輸出
 
+**Danbooru Tag List**（下拉選單）
+
 | 輸入 | 說明 |
 | --- | --- |
+| `tag_list` | 要用的 Tag 清單。「（作用中清單）」是 Tag Explorer 目前開著的那一份。 |
+| `tag_list_2`、`tag_list_3` | 想合併更多清單時再選，會依序接在後面；不用就選「（不使用）」。要合併時，`tag_list` 請選清單名稱，不要選作用中清單。 |
+| `preset` | Prompt 預設（在 Tag Explorer 裡按「另存」建立）。「（預設選項）」表示不套用預設。 |
 | `base_url` | Tag Explorer 的位址，預設 `http://127.0.0.1:8766`。 |
-| `preset` | Prompt 預設名稱（在 Tag Explorer 裡按「另存」建立）。留空使用預設選項。 |
-| `tag_lists` | 每行一個 Tag 清單名稱，多行會依序合併。留空使用目前作用中的清單。 |
+
+選單裡的清單和預設，是 ComfyUI 載入節點時向 Tag Explorer 讀的。在 Tag Explorer 新增或改名之後，在 ComfyUI 按 **R**（重新整理節點定義）或重新載入頁面，選單就會更新。Tag Explorer 沒開時選單只有「（作用中清單）」和「（預設選項）」，開啟後按 R 即可。
+
+如果 Tag Explorer 不在預設位址，啟動 ComfyUI 前設定環境變數 `DANBOORU_TAG_EXPLORER_URL`（例如 `http://127.0.0.1:8770`），選單才會從那裡讀。
+
+**Danbooru Tag List（手動輸入名稱）**：舊版的節點，保留給之前存好的工作流程。`preset` 打 Prompt 預設名稱（留空不套用），`tag_lists` 每行打一個清單名稱（留空使用作用中清單）。
 
 輸出 `positive` 與 `negative` 都是 STRING，接到 CLIP Text Encode 的 `text` 輸入即可。權重會輸出成 `(tag:1.2)`，括號已跳脫。
 
@@ -25,4 +33,4 @@
 ## 疑難排解
 
 - 「無法連線至 Danbooru Tag Explorer」：確認 `start.cmd` 正在執行，且 `base_url` 的連接埠正確。
-- 「找不到這個 Prompt 預設 / Tag 清單」：名稱需與 Tag Explorer 中完全相同。
+- 「找不到這個 Prompt 預設 / Tag 清單」：清單或預設在 Tag Explorer 裡被改名或刪掉了。在 ComfyUI 按 R 重新整理後重新選。手動輸入的節點則要打得和 Tag Explorer 中完全相同。
