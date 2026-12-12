@@ -7,6 +7,20 @@ test.beforeEach(async ({ page, request }) => {
   await expect(chip(page, "long_hair")).toBeVisible();
 });
 
+test("Shift+click and Shift+Enter on a tag make it negative, without the mouse", async ({ page, request }) => {
+  await chip(page, "smile").click({ modifiers: ["Shift"] });
+  await expectState(request, state => expect(state.negative_tags).toEqual(["smile"]));
+  await chip(page, "smile").click({ modifiers: ["Shift"] });
+  await expectState(request, state => expect(state.negative_tags).toEqual([]));
+
+  await chip(page, "long_hair").focus();
+  await page.keyboard.press("Shift+Enter");
+  await expectState(request, state => {
+    expect(state.negative_tags).toEqual(["long_hair"]);
+    expect(state.tags).toEqual([]);
+  });
+});
+
 test("clicking picks a tag, right-click makes it negative, and undo/redo walk back and forth", async ({ page, request }) => {
   await chip(page, "long_hair").click();
   await chip(page, "smile").click({ button: "right" });

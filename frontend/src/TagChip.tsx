@@ -20,7 +20,7 @@ function chipTitle(item: Candidate, state: Section | null, action?: (state: Sect
         ? "已選：再點一下移除"
         : state === "negative"
           ? "已列為負面：再點一下移除"
-          : "點一下加入；右鍵加入負面",
+          : "點一下加入；右鍵或 Shift+點擊加入負面",
   );
   return lines.join("\n");
 }
@@ -40,7 +40,7 @@ type ChipProps = {
   onFavorite?: (tag: string, favorite: boolean) => void;
 };
 
-/** 一個 Tag 就是一顆按鈕：點一下加入或移除，右鍵直接放進負面。 */
+/** 一個 Tag 就是一顆按鈕：點一下加入或移除，右鍵或 Shift+點擊（鍵盤上 Shift+Enter）直接放進負面。 */
 export function TagChip({ item, groups, state, onToggle, action, id, active, favorite, onFavorite }: ChipProps) {
   const chip = (
     <button
@@ -54,7 +54,7 @@ export function TagChip({ item, groups, state, onToggle, action, id, active, fav
       aria-pressed={state !== null}
       title={chipTitle(item, state, action)}
       style={item.group ? ({ "--hue": groupHue(item.group, groups) } as React.CSSProperties) : undefined}
-      onClick={() => onToggle(item)}
+      onClick={event => onToggle(item, event.shiftKey ? "negative" : undefined)}
       onContextMenu={event => {
         event.preventDefault();
         onToggle(item, "negative");

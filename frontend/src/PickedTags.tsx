@@ -237,7 +237,7 @@ export function PickedTags({
         {negativeTags.length ? (
           sectionRows(negativeTags, "negative")
         ) : (
-          <p className="hint">不想出現的內容：在 Tag 上按右鍵，或把上方切到「負面」再點選。</p>
+          <p className="hint">不想出現的內容：在 Tag 上按右鍵（或按住 Shift 點擊、Shift+Enter），或把上方切到「負面」再點選。</p>
         )}
       </div>
     </>
