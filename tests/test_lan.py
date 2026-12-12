@@ -14,13 +14,15 @@ from tests.fakes import EmptyGateway, NoopAiProvider
 LAN = "192.168.1.20"
 
 
-def build(tmp_path: Path, *, enabled: bool = True) -> tuple[LanAccess, TestClient, TestClient]:
+def build(
+    tmp_path: Path, *, enabled: bool = True, ai: NoopAiProvider | None = None
+) -> tuple[LanAccess, TestClient, TestClient]:
     """The app, a client on this machine, and a client on the network (each addressed by its own Host)."""
     settings = MemorySettingsStore()
     lan = LanAccess(settings, MemoryLanDeviceStore())
     lan.set_enabled(enabled)
     app = create_app(
-        danbooru_gateway=EmptyGateway(), ai_provider=NoopAiProvider(), settings_store=settings, lan_access=lan
+        danbooru_gateway=EmptyGateway(), ai_provider=ai or NoopAiProvider(), settings_store=settings, lan_access=lan
     )
     (tmp_path / "assets").mkdir(exist_ok=True)
     (tmp_path / "index.html").write_text("<html>ok</html>", encoding="utf-8")
@@ -171,3 +173,45 @@ def test_a_program_pairs_for_a_token_and_sends_it_as_a_bearer_header(tmp_path):
     device_id = local.get("/api/lan").json()["devices"][0]["id"]
     local.delete(f"/api/lan/devices/{device_id}")
     assert remote.get("/api/prompts", headers=header).status_code == 401
+
+
+class CountingAi(NoopAiProvider):
+    def __init__(self):
+        self.calls: list[str] = []
+
+    def infer_candidates(self, query):
+        self.calls.append("infer_candidates")
+        return [{"name": "umbrella"}]
+
+    def infer_scene_tags(self, text):
+        self.calls.append("infer_scene_tags")
+        return [{"name": "umbrella"}]
+
+    def localize_tags(self, tags):
+        self.calls.append("localize_tags")
+        return []
+
+
+def test_a_paired_device_never_reaches_the_ai_but_this_machine_still_does(tmp_path):
+    ai = CountingAi()
+    _, local, remote = build(tmp_path, ai=ai)
+    pair(local, remote)
+
+    # Nothing in the tag database: this machine's search falls back to the AI, the device's does not.
+    assert remote.post("/api/search", json={"query": "雨傘"}).json()["candidates"] == []
+    assert remote.post("/api/describe", json={"text": "a girl with an umbrella"}).status_code == 409
+    assert remote.post("/api/localizations", json={"tags": ["umbrella"]}).status_code == 200
+    assert ai.calls == []
+
+    assert [c["name"] for c in local.post("/api/search", json={"query": "雨傘"}).json()["candidates"]] == ["umbrella"]
+    assert local.post("/api/describe", json={"text": "a girl with an umbrella"}).status_code == 200
+    local.post("/api/localizations", json={"tags": ["umbrella"]})
+    # A translation that comes back empty is retried one tag at a time, so more than one call is fine.
+    assert ai.calls[:2] == ["infer_candidates", "infer_scene_tags"] and "localize_tags" in ai.calls[2:]
+
+
+def test_a_paired_device_is_told_why_the_ai_is_off(tmp_path):
+    ai = CountingAi()
+    _, local, remote = build(tmp_path, ai=ai)
+    pair(local, remote)
+    assert remote.post("/api/describe", json={"text": "x"}).json()["detail"].startswith("從區域網路")

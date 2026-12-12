@@ -17,6 +17,7 @@ from ..constants import (
     TRANSLATION_BATCH_SIZES,
 )
 from ..http_helpers import ask_ai, danbooru_required, selected_provider
+from ..lan import remote_request
 from ..models import (
     DescribeRequest,
     FavoriteRequest,
@@ -49,6 +50,7 @@ from ..tag_groups import BROWSABLE_GROUPS, CATALOG, GROUPS, classify
 
 logger = logging.getLogger(__name__)
 
+NO_REMOTE_AI_DETAIL = "從區域網路連線的裝置不能使用 AI 功能，以免用掉電腦主人的額度；請用左側分類或搜尋找 Tag。"
 NO_AI_DETAIL = "離線版沒有 AI 功能；請用左側分類或搜尋找 Tag。"
 
 
@@ -76,6 +78,10 @@ def register(
     allow_ai: bool = True,
 ) -> None:
     """allow_ai is False in the standalone edition (ADR 0015): no AI fallback, scene description or translation."""
+
+    def ai_on() -> bool:
+        # Also off for a device on the local network, so it cannot spend the user's AI quota (ADR 0024).
+        return allow_ai and not remote_request.get()
     def attach_cached_chinese(
         candidates: list[dict[str, Any]],
     ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -102,7 +108,7 @@ def register(
                     candidate["description"] = cached[name].get("description", "")
                     candidate["localization_source"] = "cache"
 
-        if not allow_ai:
+        if not ai_on():
             return result, []
         pending = list(dict.fromkeys(
             candidate["name"]
@@ -148,7 +154,7 @@ def register(
         else:
             with danbooru_required():
                 candidates = danbooru_gateway.search_tags(query)
-        if not candidates and allow_ai:
+        if not candidates and ai_on():
             inferred = ask_ai(lambda: ai_provider.infer_candidates(query), "search")
             with danbooru_required():
                 candidates = verify_inferred(inferred)
@@ -158,8 +164,8 @@ def register(
     @app.post("/api/describe", response_model=SearchResponse)
     def describe_scene(request: DescribeRequest) -> SearchResponse:
         """AI Inference for a whole scene description; only tags that exist on Danbooru are returned."""
-        if not allow_ai:
-            raise HTTPException(status_code=409, detail=NO_AI_DETAIL)
+        if not ai_on():
+            raise HTTPException(status_code=409, detail=NO_AI_DETAIL if not allow_ai else NO_REMOTE_AI_DETAIL)
         inferred = ask_ai(lambda: ai_provider.infer_scene_tags(request.text), "scene description")
         with danbooru_required():
             verified = verify_inferred(inferred)
@@ -332,7 +338,7 @@ def register(
         accepted: dict[str, dict[str, str]] = {}
 
         # The standalone edition only answers from the cache.
-        missing = [tag for tag in tags if tag not in cached] if allow_ai else []
+        missing = [tag for tag in tags if tag not in cached] if ai_on() else []
         provider_failed = False
         # A local model gets small batches; a remote one takes a whole request's tags in one call.
         batch_size = TRANSLATION_BATCH_SIZES.get(provider, LOCALIZATION_BATCH_SIZE)

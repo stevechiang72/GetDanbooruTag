@@ -136,6 +136,8 @@ test("a device on the network sees the pairing screen, and after pairing has no 
   await page.getByRole("button", { name: "配對", exact: true }).click();
   await expect(chip(page, "long_hair")).toBeVisible();
   await expect(page.getByRole("button", { name: "設定", exact: true })).toHaveCount(0);
+  // 區域網路來的裝置不能用 AI，所以「描述畫面（AI）」也不出現。
+  await expect(page.getByText("描述畫面（AI）")).toHaveCount(0);
 });
 
 test("a search the Tag Database cannot answer is guessed by the AI, and only real tags are offered", async ({ page }) => {

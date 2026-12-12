@@ -47,6 +47,8 @@ export function App({ local = true }: { local?: boolean }) {
   const offline = Boolean(database?.ready);
   // 離線版（ADR 0015）：沒有 AI，資料庫固定。
   const standalone = database?.standalone === true;
+  // 區域網路來的裝置不能用 AI（ADR 0024），介面和離線版一樣不顯示 AI 的選項。
+  const aiOff = standalone || !local;
 
   async function attempt(action: () => Promise<void>) {
     try {
@@ -56,9 +58,9 @@ export function App({ local = true }: { local?: boolean }) {
     }
   }
 
-  const { info, localizing, remember, fillMissingChinese, nameOf, labelOf } = useCandidateInfo(standalone, setMessage);
+  const { info, localizing, remember, fillMissingChinese, nameOf, labelOf } = useCandidateInfo(aiOff, setMessage);
   const { myTags, setMyTags, favoriteSet, setFavorite, markRecent } = useMyTags(attempt);
-  const search = useSearch({ groups, standalone, settings, remember, fillMissingChinese, setMessage });
+  const search = useSearch({ groups, standalone: aiOff, settings, remember, fillMissingChinese, setMessage });
   const { results, visibleResults, resultCounts, activeFilter, activeResult, setResultFilter, clearQuery } = search;
   const { place, content, setContent, loadingPlace, editingFavorites, setEditingFavorites, openPlace } = usePlace({
     groups,
@@ -225,7 +227,7 @@ export function App({ local = true }: { local?: boolean }) {
           Danbooru <span>Tag Explorer</span>
         </h1>
         <SearchBox
-          standalone={standalone}
+          standalone={aiOff}
           query={search.query}
           onQuery={search.setQuery}
           mode={search.queryMode}
@@ -275,7 +277,7 @@ export function App({ local = true }: { local?: boolean }) {
                 {organizing
                   ? "整理收藏：點一下取消收藏（變暗），再點一下加回來。重新打開這一頁後，取消的 Tag 就不再出現。"
                   : results?.kind === "suggest"
-                  ? standalone
+                  ? aiOff
                     ? "邊打字邊找的結果。↑↓ 選擇、Enter 加入（Shift+Enter 加入負面）；沒有選擇時按 Enter 再搜尋一次全部 Tag。"
                     : "本機資料庫的結果。↑↓ 選擇、Enter 加入（Shift+Enter 加入負面）；沒有選擇時按 Enter 做完整搜尋（找不到時會用 AI 推測）。"
                   : results

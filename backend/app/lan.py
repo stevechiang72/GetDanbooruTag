@@ -13,6 +13,7 @@ import secrets
 import socket
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any
 
 from starlette.requests import Request
@@ -32,6 +33,11 @@ LOCAL_ONLY_PREFIXES = ("/api/credentials", "/api/backup")
 LOCAL_ONLY_WRITES = ("/api/settings", "/api/tag-database")
 # A device that has not paired yet may load the page and ask these two questions, nothing else.
 OPEN_PATHS = frozenset({"/api/lan/session", "/api/lan/pair"})
+
+
+# True while a request from another machine is being answered. The routes then act like the offline
+# edition for AI: a paired device must not spend the user's AI keys or quota (ADR 0024).
+remote_request: ContextVar[bool] = ContextVar("remote_request", default=False)
 
 
 def is_loopback(address: str) -> bool:
@@ -161,9 +167,14 @@ class LanGuard:
             return
         client = (scope.get("client") or ("", 0))[0]
         host = host_name(scope)
-        denial = self.deny_loopback(host) if is_loopback(client) else self.deny_remote(scope, host)
+        remote = not is_loopback(client)
+        denial = self.deny_remote(scope, host) if remote else self.deny_loopback(host)
         if denial is None:
-            await self.app(scope, receive, send)
+            marker = remote_request.set(remote)
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                remote_request.reset(marker)
         elif scope["type"] == "http":
             await denial(scope, receive, send)
         else:
