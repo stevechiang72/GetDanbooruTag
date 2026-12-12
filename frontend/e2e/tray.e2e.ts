@@ -7,6 +7,20 @@ test.beforeEach(async ({ page, request }) => {
   await expect(chip(page, "long_hair")).toBeVisible();
 });
 
+test("the offline edition's settings window is a real dialog too", async ({ page }) => {
+  const opener = page.getByRole("button", { name: "設定", exact: true });
+  await opener.click();
+  const dialog = page.getByRole("dialog", { name: "設定（離線版）" });
+  await expect(dialog).toBeVisible();
+  expect(await page.evaluate(() => Boolean(document.activeElement?.closest("dialog")))).toBe(true);
+  for (let press = 0; press < 20; press += 1) await page.keyboard.press("Tab");
+  expect(await page.evaluate(() => Boolean(document.activeElement?.closest("dialog")))).toBe(true);
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(opener).toBeFocused();
+});
+
 test("Shift+click and Shift+Enter on a tag make it negative, without the mouse", async ({ page, request }) => {
   await chip(page, "smile").click({ modifiers: ["Shift"] });
   await expectState(request, state => expect(state.negative_tags).toEqual(["smile"]));

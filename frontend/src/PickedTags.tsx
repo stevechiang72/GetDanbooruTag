@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { groupHue, groupLabel, groupTags } from "./groups";
+import { NEGATIVE_PICK_HINT } from "./keyNav";
 import { anchorFor } from "./listOrder";
 import type { Analysis } from "./useTrayChecks";
 import type { Section, TagGroup } from "./types";
@@ -201,7 +202,6 @@ export function PickedTags({
     </div>
   );
 
-  /** 依分類排列且知道分類（分析結果或點選時已知）時分組顯示，順序與分類排序複製的 Prompt 相同；否則照清單原順序。 */
   /** 開啟「依分類排列」且知道分類（分析結果或點選時已知）時分組顯示，順序與分類排序複製的 Prompt 相同；否則照清單原順序。 */
   const sectionRows = (items: string[], section: Section) => {
     const groupOfTag = (tag: string) => analysisByName.get(tag)?.group ?? groupOf(tag);
@@ -237,7 +237,7 @@ export function PickedTags({
         {negativeTags.length ? (
           sectionRows(negativeTags, "negative")
         ) : (
-          <p className="hint">不想出現的內容：在 Tag 上按右鍵（或按住 Shift 點擊、Shift+Enter），或把上方切到「負面」再點選。</p>
+          <p className="hint">不想出現的內容：在 Tag 上{NEGATIVE_PICK_HINT}（鍵盤用 Shift+Enter），或把上方切到「負面」再點選。</p>
         )}
       </div>
     </>

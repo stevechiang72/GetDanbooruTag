@@ -86,6 +86,8 @@ test("the settings window is a real dialog: it holds focus, closes on Esc and gi
   await opener.click();
   const dialog = page.getByRole("dialog", { name: "設定" });
   await expect(dialog).toBeVisible();
+  // 打開就把焦點移進視窗，不留在背後的頁面上。
+  expect(await page.evaluate(() => Boolean(document.activeElement?.closest("dialog")))).toBe(true);
 
   // Tab 一直按也出不了視窗。
   for (let press = 0; press < 40; press += 1) await page.keyboard.press("Tab");

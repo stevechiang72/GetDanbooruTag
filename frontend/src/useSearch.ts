@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { isAbort, replaceAbort, request } from "./api";
 import { mergeLocalizations, type LocalizationsPayload, type Results, type SearchPayload } from "./appTypes";
 import { filterByGroup, groupCounts } from "./groups";
-import { stepActive } from "./keyNav";
+import { sectionFromKeys, stepActive } from "./keyNav";
 import { PROVIDER_NAMES } from "./types";
 import type { Candidate, Section, Settings, TagGroup } from "./types";
 
@@ -186,7 +186,7 @@ export function useSearch({ groups, standalone, settings, remember, fillMissingC
     } else if (event.key === "Enter" && activeResult && names.includes(activeResult)) {
       event.preventDefault();
       const item = visibleResults.find(candidate => candidate.name === activeResult)!;
-      toggle(item, event.shiftKey ? "negative" : undefined);
+      toggle(item, sectionFromKeys(event));
       // 選起整段文字：直接打字就是下一次搜尋，想再從這組結果挑就繼續按 ↑↓。
       event.currentTarget.select();
     } else if (event.key === "Escape") {

@@ -85,7 +85,7 @@ export function SettingsModal({
   const dialog = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialog.current?.showModal();
     // 關閉後焦點回到打開它的按鈕。
     return () => opener?.focus();

@@ -13,6 +13,7 @@ type Options = {
  * 正在輸入文字時兩者都留給輸入框。
  */
 export function useShortcuts({ paused, focusSearch, undo, redo }: Options) {
+  // 刻意不給依賴陣列：每次繪製都換上最新的 undo／redo 與狀態，避免舊的函式留在監聽器裡。
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (paused) return;

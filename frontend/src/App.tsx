@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { isAbort, readPref, replaceAbort, request, writePref } from "./api";
 import { BrowserNav, type Place } from "./BrowserNav";
+import { NEGATIVE_PICK_HINT } from "./keyNav";
 import { INDEX_FROM_SECTIONS } from "./sectionPreview";
 import { NextPicksPanel } from "./NextPicksPanel";
 import { PreviewedSection } from "./PreviewedSection";
@@ -277,7 +278,7 @@ export function App() {
                   : results
                     ? "↑↓ 選擇、Enter 加入（Shift+Enter 加入負面）；也可以直接點選。"
                   : mode === "positive"
-                    ? "點一下加入，再點一下移除；右鍵或按住 Shift 點擊直接加入負面。滑鼠停在 Tag 上可看說明。"
+                    ? `點一下加入，再點一下移除；${NEGATIVE_PICK_HINT}直接加入負面。滑鼠停在 Tag 上可看說明。`
                     : "目前點選會加入「負面」（不想出現的內容）；右側可切回正向。"}
               </p>
             </div>

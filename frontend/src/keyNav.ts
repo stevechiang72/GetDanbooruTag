@@ -8,3 +8,12 @@ export function stepActive(names: string[], current: string | null, delta: 1 | -
   if (index < 0) return delta === 1 ? names[0] : names[names.length - 1];
   return names[(index + delta + names.length) % names.length];
 }
+
+/** 按住 Shift 點選（或 Shift+Enter）就是放進負面，和右鍵一樣；沒按 Shift 時照目前的點選模式。 */
+export function sectionFromKeys(event: { shiftKey: boolean }): "negative" | undefined {
+  return event.shiftKey ? "negative" : undefined;
+}
+
+/** 提示文字裡「放進負面」的各種做法，所有提示共用，改一處就好。 */
+export const NEGATIVE_PICK_HINT = "右鍵或 Shift+點擊";
+

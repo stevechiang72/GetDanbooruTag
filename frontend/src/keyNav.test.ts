@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { stepActive } from "./keyNav";
+import { sectionFromKeys, stepActive } from "./keyNav";
 
 describe("stepActive", () => {
   const names = ["a", "b", "c"];
@@ -18,5 +18,12 @@ describe("stepActive", () => {
   it("starts over when the chosen tag is no longer shown, and has nothing to choose in an empty list", () => {
     expect(stepActive(names, "gone", 1)).toBe("a");
     expect(stepActive([], "a", 1)).toBeNull();
+  });
+});
+
+describe("sectionFromKeys", () => {
+  it("makes a Shift pick negative and leaves a plain pick to the current pick mode", () => {
+    expect(sectionFromKeys({ shiftKey: true })).toBe("negative");
+    expect(sectionFromKeys({ shiftKey: false })).toBeUndefined();
   });
 });

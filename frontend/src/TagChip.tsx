@@ -1,4 +1,5 @@
 import { groupHue } from "./groups";
+import { NEGATIVE_PICK_HINT, sectionFromKeys } from "./keyNav";
 import type { Candidate, Section, TagGroup } from "./types";
 
 export function compactCount(count: number): string {
@@ -17,10 +18,10 @@ function chipTitle(item: Candidate, state: Section | null, action?: (state: Sect
     action
       ? action(state)
       : state === "positive"
-        ? "已選：再點一下移除"
+        ? `已選：再點一下移除；${NEGATIVE_PICK_HINT}改放負面`
         : state === "negative"
           ? "已列為負面：再點一下移除"
-          : "點一下加入；右鍵或 Shift+點擊加入負面",
+          : `點一下加入；${NEGATIVE_PICK_HINT}加入負面`,
   );
   return lines.join("\n");
 }
@@ -54,7 +55,7 @@ export function TagChip({ item, groups, state, onToggle, action, id, active, fav
       aria-pressed={state !== null}
       title={chipTitle(item, state, action)}
       style={item.group ? ({ "--hue": groupHue(item.group, groups) } as React.CSSProperties) : undefined}
-      onClick={event => onToggle(item, event.shiftKey ? "negative" : undefined)}
+      onClick={event => onToggle(item, sectionFromKeys(event))}
       onContextMenu={event => {
         event.preventDefault();
         onToggle(item, "negative");
